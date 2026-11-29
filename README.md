@@ -1117,3 +1117,34 @@ El tema vigente es **negro + blanco + dorado** con tokens en `:root`; el texto d
 - `npm test`: **252/252**; `npm run format`, `npm run lint`, `npm run check-contrast` (**36/36**), `npm run validate-catalog`, `npm run check-freshness` y `git diff --check` en verde. No se ejecutó Prettier sobre `index.html`.
 - Verificación CDP (`up-verify-p1.mjs`): **24/24** comprobaciones en Chrome real con perfil aislado y móvil 390 px. Cubre login admin/viewer, guard de sesión y de rol, denegación de `#/admin/config`, siembra concurrente de cuentas, interruptor «Modo tester» con auditoría, Ctrl/⌘+K, exportación JSON sin secretos, menú móvil, sin desbordamiento, API admin con y sin token (incluido servidor sin `ADMIN_TOKEN`) y cero peticiones externas o errores JS.
 - Lighthouse móvil sobre rutas `#/admin`, `#/admin/auditoria`, `#/admin/config` y `#/admin/funciones`: **100 Performance / 96–97 Accesibilidad** en corridas con sesión sembrada y **90–100 / 96** cuando el guard redirigía a `#/login?next=…`. La máxima máquina de verificación estaba bajo carga de VM (load ≈18), por lo que se registran **90 / 96** como peor caso medido, por encima de los umbrales. No se ocultó contenido ni se desactivó el aviso para mejorar las cifras.
+
+## 23. FASE P2 · Secciones operativas del panel
+
+El panel pasa de 9 a **15 secciones**. Las nuevas rutas son `#/admin/ofertas`, `#/admin/tarjetas`, `#/admin/tiendas`, `#/admin/usuarios`, `#/admin/analitica` y `#/admin/salud`; `#/admin/alertas` se conserva de P1. Ninguna sección muestra ya el placeholder «Su contenido operativo se construye en la FASE P2».
+
+### Qué hace cada sección
+
+- **Resumen**: ocho KPI calculados desde el catálogo y el estado local (productos, % de ofertas verificadas, enlaces rotos, precios desactualizados, pedidos, usuarios, reportes abiertos y alertas activas), gráfico SVG de cobertura por cadena, actividad reciente y lista «Requiere atención» con enlaces directos al panel.
+- **Funciones**: inventario de las 18 flags reales de `src/flags.js` con descripción, ruta, estado (activa/beta/desactivada), dependencias, botón «Abrir», interruptor y checklist de QA con fecha guardada. `src/feature-guard.js` consume las flags en la app: al desactivar «Lista», `#/lista` muestra un estado accesible «FUNCIÓN DESACTIVADA» y el enlace de la navegación inferior desaparece, sin errores JS.
+- **Catálogo**: tabla paginada (30 por página) con búsqueda y filtro por categoría, detalle desplegable de las ofertas por cadena (SKU, precio, estado y verificación) y acciones locales «Verificar ahora» / «Marcar como roto», todas auditadas.
+- **Datos**: matriz producto × cadena con tonos verified/pending/stale/broken, cola de coincidencias sin URL, precios con desvío superior al umbral, enlaces rotos y botones de reverificación/sincronización simulados. No contactan cadenas reales.
+- **Reportes**: cola filtrable por estado y motivo; aceptar pasa la oferta a `pending` y dispara reverificación local, rechazar exige motivo. Incluye historial por producto.
+- **Ofertas y tarjetas**: alta y baja local de promociones/eventos y beneficios con validación de fechas y coordenadas, avisos de vencimiento en 48 h y beneficios sin verificar en 30 días. Todo se guarda como `isDemo: true` y se etiqueta «Ejemplo»; no hay campos de datos de tarjeta.
+- **Tiendas**: CRUD local de sucursales con validación de latitud/longitud y origen declarado (ejemplo/oficial/OpenStreetMap) y vista previa en mapa sin ubicación inventada cuando faltan coordenadas.
+- **Pedidos y usuarios**: filtros y detalle por subpedido, cambio manual del estado simulado, ticket y ahorro promedio; cuentas de prueba con roles, activación/desactivación, restablecimiento de sesión y borrado de datos personales sin mostrar nunca contraseñas ni hashes.
+- **Analítica**: eventos agregados por fecha, rankings de búsquedas (incluidas las sin resultado), productos vistos/agregados, clics en tienda, filtros, listas y embudo vista → carrito → pago → pedido, con exportación CSV que neutraliza fórmulas.
+- **Configuración**: umbrales editables (días `stale`, desvío atípico, límite de reportes, límite de sincronización y versión del aviso) con auditoría. El fee del 1 % se muestra sólo lectura.
+- **Salud**: estado de `/api/health` (no disponible en demo estática), versión del esquema, tamaño de datos locales, errores capturados y diagnóstico JSON sin datos personales.
+- **Auditoría**: filtros por usuario, acción y fecha, comparación antes/después y exportación JSON.
+
+### Datos y seguridad
+
+- `up_state_v2` mantiene `STATE_VERSION = 2` y añade `adminPromotions`, `adminBenefits`, `adminStores`, `adminQa` y `adminErrors`, todos saneados en `src/storage.js`. Las escrituras del panel pasan por `updateState` + `recordWrite`, por lo que aparecen en auditoría con `who, role, action, entity, entityId, before, after, at`.
+- Los derivadores puros viven en `src/admin-data.js` y se prueban con `node:test`: KPI, cobertura, inventario de flags, calidad de datos, analítica, pedidos, diagnóstico, filtros de auditoría y CSV seguro.
+- `viewer` sigue en modo solo lectura: los formularios y acciones de escritura muestran un aviso `role="status"` y no modifican el estado.
+
+### Verificación
+
+- `npm test`: **263/263**; `npm run format`, `npm run lint`, `npm run check-contrast` (**36/36**), `npm run validate-catalog`, `npm run check-freshness` y `git diff --check` en verde. No se ejecutó Prettier sobre `index.html`.
+- Verificación CDP real en Chrome 158 con perfil aislado y móvil 390 px: **15/15 rutas** renderizan título, tarjetas operativas y 15 enlaces de navegación; sin placeholders, sin desbordamiento horizontal, sin errores JS y sin peticiones HTTP externas. La flag `lista` desactivada oculta la ruta y su enlace.
+- Lighthouse móvil con sesión admin sembrada: `#/admin` **100 / 97**, `#/admin/funciones` **100 / 96** y `#/admin/catalogo` **100 / 97** (Performance / Accesibilidad).

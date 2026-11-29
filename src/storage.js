@@ -48,6 +48,11 @@ function defaultState() {
     surveys: [],
     privacy: null,
     jobs: [],
+    adminPromotions: [],
+    adminBenefits: [],
+    adminStores: [],
+    adminQa: {},
+    adminErrors: [],
   };
 }
 
@@ -379,6 +384,41 @@ function sanitizeJobs(value) {
   return value.filter((item) => isObject(item) && typeof item.id === 'string').slice(-100);
 }
 
+function sanitizeAdminItems(value, limit) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (item) => isObject(item) && typeof item.id === 'string' && typeof item.title === 'string'
+    )
+    .slice(-limit)
+    .map((item) => ({ ...item, title: item.title.slice(0, 160), isDemo: item.isDemo === true }));
+}
+
+function sanitizeAdminQa(value) {
+  if (!isObject(value)) return {};
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (!/^[a-z0-9-]+$/.test(key) || !isObject(item)) continue;
+    out[key] = {
+      passed: item.passed === true,
+      at: Number.isFinite(Date.parse(item.at)) ? item.at : null,
+      notes: typeof item.notes === 'string' ? item.notes.slice(0, 300) : '',
+    };
+  }
+  return out;
+}
+
+function sanitizeAdminErrors(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (item) =>
+        isObject(item) && typeof item.message === 'string' && Number.isFinite(Date.parse(item.at))
+    )
+    .slice(-20)
+    .map((item) => ({ message: item.message.slice(0, 300), at: item.at }));
+}
+
 function sanitizePrivacy(value) {
   if (!isObject(value) || value.noticeVersion !== 1) return null;
   return {
@@ -445,6 +485,11 @@ export function loadState() {
       surveys: sanitizeSurveys(parsed.surveys),
       privacy: sanitizePrivacy(parsed.privacy),
       jobs: sanitizeJobs(parsed.jobs),
+      adminPromotions: sanitizeAdminItems(parsed.adminPromotions, 100),
+      adminBenefits: sanitizeAdminItems(parsed.adminBenefits, 100),
+      adminStores: sanitizeAdminItems(parsed.adminStores, 200),
+      adminQa: sanitizeAdminQa(parsed.adminQa),
+      adminErrors: sanitizeAdminErrors(parsed.adminErrors),
     };
   } catch {
     try {

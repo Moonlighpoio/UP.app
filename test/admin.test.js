@@ -31,9 +31,15 @@ test('el panel expone todas las secciones planeadas y migas accesibles', () => {
       'catalogo',
       'datos',
       'reportes',
-      'alertas',
+      'ofertas',
+      'tarjetas',
+      'tiendas',
       'pedidos',
+      'usuarios',
+      'analitica',
+      'alertas',
       'config',
+      'salud',
       'auditoria',
     ]
   );

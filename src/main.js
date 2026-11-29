@@ -74,6 +74,7 @@ import { checkoutView } from './views/checkout.js';
 import { offersView } from './views/offers.js';
 import { bankBenefitsView } from './views/bank-benefits.js';
 import { adminView } from './views/admin.js';
+import { guardView, applyFeatureVisibility } from './feature-guard.js';
 import { storesPlaceholder } from './views/placeholder.js';
 import { listView } from './views/list.js';
 import { compareView } from './views/compare.js';
@@ -611,7 +612,7 @@ function initApp() {
     },
     {
       path: '/ofertas',
-      view: offersView,
+      view: guardView(offersView, 'ofertas', 'Ofertas y eventos'),
       preserve: true,
       seal: 'seal-ofertas',
       title: 'Ofertas y eventos · UP',
@@ -620,23 +621,27 @@ function initApp() {
     },
     {
       path: '/tarjetas',
-      view: bankBenefitsView,
+      view: guardView(bankBenefitsView, 'tarjetas', 'Beneficios bancarios'),
       preserve: true,
       seal: 'seal-tarjetas',
       title: 'Beneficios bancarios · UP',
       description:
         'Beneficios bancarios de ejemplo en UP. Sin datos de tarjeta, vencimiento ni CVV.',
     },
-    { path: '/tiendas', view: storesPlaceholder, title: 'Tiendas y mapa · UP' },
+    {
+      path: '/tiendas',
+      view: guardView(storesPlaceholder, 'tiendas', 'Mapa de tiendas'),
+      title: 'Tiendas y mapa · UP',
+    },
     {
       path: '/lista',
-      view: listView,
+      view: guardView(listView, 'lista', 'Mi lista y optimizador'),
       title: 'Mi lista · UP',
       description: 'Lista de compra local y optimizador de precios verificados de UP.',
     },
     {
       path: '/comparar',
-      view: compareView,
+      view: guardView(compareView, 'comparador', 'Comparador de productos'),
       title: 'Comparar productos · UP',
       description: 'Compara hasta 3 productos por cadena, precio por unidad y formato.',
     },
@@ -658,13 +663,21 @@ function initApp() {
     { path: '/login', view: loginView, title: 'Ingresar · UP' },
     { path: '/registro', view: registerView, title: 'Crear cuenta · UP' },
     { path: '/cuenta', view: accountView, title: 'Mi cuenta · UP' },
-    { path: '/cuenta/pedidos', view: ordersView, title: 'Mis pedidos · UP' },
+    {
+      path: '/cuenta/pedidos',
+      view: guardView(ordersView, 'pedidos', 'Pedidos y seguimiento'),
+      title: 'Mis pedidos · UP',
+    },
     {
       path: '/cuenta/pedidos/:id',
       view: orderDetailView,
       title: (params) => `Pedido ${params.id} · UP`,
     },
-    { path: '/cuenta/favoritos', view: favoritesView, title: 'Mis favoritos · UP' },
+    {
+      path: '/cuenta/favoritos',
+      view: guardView(favoritesView, 'favoritos', 'Mis favoritos'),
+      title: 'Mis favoritos · UP',
+    },
     { path: '/cuenta/direcciones', view: addressesView, title: 'Mis direcciones · UP' },
     { path: '/cuenta/beneficios', view: benefitsView, title: 'Beneficios favoritos · UP' },
     { path: '/cuenta/perfil', view: profileView, title: 'Mi perfil · UP' },
@@ -680,14 +693,20 @@ function initApp() {
     { path: '/admin/catalogo', view: adminView('catalogo'), title: 'Panel UP · Catálogo' },
     { path: '/admin/datos', view: adminView('datos'), title: 'Panel UP · Calidad de datos' },
     { path: '/admin/reportes', view: adminView('reportes'), title: 'Panel UP · Reportes' },
-    { path: '/admin/alertas', view: adminView('alertas'), title: 'Panel UP · Alertas' },
+    { path: '/admin/ofertas', view: adminView('ofertas'), title: 'Panel UP · Ofertas' },
+    { path: '/admin/tarjetas', view: adminView('tarjetas'), title: 'Panel UP · Tarjetas' },
+    { path: '/admin/tiendas', view: adminView('tiendas'), title: 'Panel UP · Tiendas' },
     { path: '/admin/pedidos', view: adminView('pedidos'), title: 'Panel UP · Pedidos' },
+    { path: '/admin/usuarios', view: adminView('usuarios'), title: 'Panel UP · Usuarios' },
+    { path: '/admin/analitica', view: adminView('analitica'), title: 'Panel UP · Analítica' },
+    { path: '/admin/alertas', view: adminView('alertas'), title: 'Panel UP · Alertas' },
     {
       path: '/admin/config',
       view: adminView('config'),
       adminOnly: true,
       title: 'Panel UP · Configuración',
     },
+    { path: '/admin/salud', view: adminView('salud'), title: 'Panel UP · Salud' },
     { path: '/admin/auditoria', view: adminView('auditoria'), title: 'Panel UP · Auditoría' },
     { path: '*', view: notFoundView, title: 'Página no encontrada · UP' },
   ];
@@ -713,6 +732,7 @@ function initApp() {
       if (path === '/') syncFilterInputs();
       updateAuthLinks();
       updateBottomNav(path);
+      applyFeatureVisibility();
     },
   });
 
