@@ -36,6 +36,12 @@ export const ADMIN_SECTIONS = Object.freeze([
   { id: 'config', label: 'Configuración', route: '#/admin/config', hint: 'Sólo administrador' },
   { id: 'salud', label: 'Salud', route: '#/admin/salud', hint: 'Diagnóstico local' },
   {
+    id: 'herramientas',
+    label: 'Herramientas',
+    route: '#/admin/herramientas',
+    hint: 'Tabla, respaldo y deshacer',
+  },
+  {
     id: 'auditoria',
     label: 'Auditoría',
     route: '#/admin/auditoria',
@@ -157,6 +163,7 @@ export function adminShell(
         <div class="up-admin-topbar-meta">
           <span class="up-eyebrow">PANEL DE PRUEBA · ${role === 'admin' ? 'ADMIN' : 'VIEWER'}</span>
           <span>${esc(user?.name || 'Sesión local')}</span>
+          <button type="button" id="admin-probar-usuario" class="up-btn-secondary">Probar como usuario</button>
           <a class="up-link-btn" href="#/cuenta">Salir del panel</a>
         </div>
       </header>

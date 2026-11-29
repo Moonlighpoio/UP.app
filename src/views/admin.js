@@ -5,6 +5,7 @@ import { adminShell, setTesterRole } from '../admin.js';
 import { mountAdminSearch } from '../admin-search.js';
 import { adminSectionHtml } from './admin-sections.js';
 import { bindAdminSection } from './admin-actions.js';
+import { bindAdminTools } from './admin-tools-actions.js';
 
 export function adminView(sectionId) {
   let search = null;
@@ -25,6 +26,8 @@ export function adminView(sectionId) {
       const options = {
         from: ctx.query.get('from') || '',
         to: ctx.query.get('to') || '',
+        query: ctx.query,
+        readOnly,
       };
       const body = `${deniedMarkup}${adminSectionHtml(sectionId, state, options)}`;
       container.innerHTML = adminShell(sectionId, body, { readOnly, user });
@@ -52,6 +55,7 @@ export function adminView(sectionId) {
       currentCtx = { ...ctx, readOnly };
       if (!bound) {
         bindAdminSection(container, liveCtx);
+        bindAdminTools(container, liveCtx);
         bound = true;
       }
       search = mountAdminSearch(ctx);

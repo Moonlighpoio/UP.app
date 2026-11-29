@@ -53,6 +53,7 @@ function defaultState() {
     adminStores: [],
     adminQa: {},
     adminErrors: [],
+    demoPlay: null,
   };
 }
 
@@ -408,6 +409,19 @@ function sanitizeAdminQa(value) {
   return out;
 }
 
+/** Marcador de «Probar como usuario»: nunca guarda tokens ni contraseñas. */
+function sanitizeDemoPlay(value) {
+  if (!isObject(value) || value.active !== true) return null;
+  return {
+    active: true,
+    startedAt: Number.isFinite(Date.parse(value.startedAt))
+      ? value.startedAt
+      : new Date(0).toISOString(),
+    previousRole: value.previousRole === 'admin' ? 'admin' : 'viewer',
+    playedRole: value.playedRole === 'admin' ? 'admin' : 'viewer',
+  };
+}
+
 function sanitizeAdminErrors(value) {
   if (!Array.isArray(value)) return [];
   return value
@@ -490,6 +504,7 @@ export function loadState() {
       adminStores: sanitizeAdminItems(parsed.adminStores, 200),
       adminQa: sanitizeAdminQa(parsed.adminQa),
       adminErrors: sanitizeAdminErrors(parsed.adminErrors),
+      demoPlay: sanitizeDemoPlay(parsed.demoPlay),
     };
   } catch {
     try {

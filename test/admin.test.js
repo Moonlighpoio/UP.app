@@ -40,6 +40,7 @@ test('el panel expone todas las secciones planeadas y migas accesibles', () => {
       'alertas',
       'config',
       'salud',
+      'herramientas',
       'auditoria',
     ]
   );

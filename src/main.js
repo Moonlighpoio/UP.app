@@ -10,6 +10,7 @@ import { clearRecentSearches, popularSearches, recentSearches, recordSearch } fr
 import { initScanner, closeScanner } from './scanner.js';
 import { sessionUser } from './auth.js';
 import { ensureDemoAccounts } from './demo-accounts.js';
+import { isDemoPlay, startDemoPlay, stopDemoPlay } from './demo-play.js';
 import { createRouter } from './router.js';
 import { applyDemoData } from './catalog.js';
 import { refreshPrices } from './api.js';
@@ -173,6 +174,27 @@ function initDeferredUI(onDetected) {
   initPWA();
   initOnboarding();
   initPrivacyNotice();
+}
+
+/** Barra fija de «Probar como usuario»: no desplaza el H1 al aparecer. */
+function syncDemoPlayBar() {
+  const bar = document.getElementById('demo-play-bar');
+  const active = isDemoPlay(loadState());
+  if (bar) bar.hidden = !active;
+  document.body.classList.toggle('up-demo-play-active', active);
+}
+
+async function toggleDemoPlay(enter) {
+  if (enter) await ensureDemoAccounts();
+  const result = updateState((saved) =>
+    enter ? startDemoPlay(saved, { role: 'viewer' }) : stopDemoPlay(saved)
+  );
+  if (!result?.ok) return showToast(result?.error || 'No se pudo cambiar la sesión de prueba.');
+  if (isOnboardingOpen()) closeOnboarding();
+  globalThis.location.hash = enter ? '#/' : '#/admin';
+  showToast(
+    enter ? 'Probando UP como usuario de demostración.' : 'Volviste al panel de administración.'
+  );
 }
 
 function initApp() {
@@ -708,6 +730,12 @@ function initApp() {
     },
     { path: '/admin/salud', view: adminView('salud'), title: 'Panel UP · Salud' },
     { path: '/admin/auditoria', view: adminView('auditoria'), title: 'Panel UP · Auditoría' },
+    {
+      path: '/admin/herramientas',
+      view: adminView('herramientas'),
+      adminOnly: true,
+      title: 'Panel UP · Herramientas',
+    },
     { path: '*', view: notFoundView, title: 'Página no encontrada · UP' },
   ];
 
@@ -733,11 +761,18 @@ function initApp() {
       updateAuthLinks();
       updateBottomNav(path);
       applyFeatureVisibility();
+      syncDemoPlayBar();
     },
   });
 
   updateAuthLinks();
+  syncDemoPlayBar();
   router.start();
+
+  document.addEventListener('click', (event) => {
+    if (event.target.closest('#admin-probar-usuario')) void toggleDemoPlay(true);
+    if (event.target.closest('#demo-play-back')) void toggleDemoPlay(false);
+  });
 
   requestAnimationFrame(() => {
     if (globalThis.requestIdleCallback) {

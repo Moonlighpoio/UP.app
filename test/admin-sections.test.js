@@ -18,6 +18,7 @@ const SECTIONS = [
   'config',
   'salud',
   'auditoria',
+  'herramientas',
 ];
 
 function state() {
@@ -40,7 +41,7 @@ function state() {
   };
 }
 
-test('las 15 secciones del panel renderizan HTML sin placeholders ni errores', () => {
+test('las 16 secciones del panel renderizan HTML sin placeholders ni errores', () => {
   for (const section of SECTIONS) {
     const html = adminSectionHtml(section, state(), {});
     assert.ok(html.length > 200, `${section} produjo HTML demasiado corto`);

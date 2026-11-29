@@ -81,11 +81,22 @@ function updateSku(productId, chainId, patch, action) {
   return true;
 }
 
-const boundContainers = new WeakSet();
+const boundContainers = new WeakMap();
 
-export function bindAdminSection(container, ctx) {
-  if (boundContainers.has(container)) return;
-  boundContainers.add(container);
+/**
+ * El contenedor `#view-dynamic` se reutiliza entre secciones. Los listeners se
+ * instalan una sola vez, pero `ctx` se resuelve en cada evento para apuntar
+ * siempre a la sección activa (antes quedaba anclado a la primera vista).
+ */
+export function bindAdminSection(container, initialCtx) {
+  const existing = boundContainers.get(container);
+  if (existing) {
+    existing.ctx = initialCtx;
+    return;
+  }
+  const ref = { ctx: initialCtx };
+  boundContainers.set(container, ref);
+  const ctx = new Proxy({}, { get: (_, key) => ref.ctx?.[key] });
   container.addEventListener('submit', (event) => {
     const form = event.target.closest('form');
     if (!form) return;

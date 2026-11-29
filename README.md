@@ -1148,3 +1148,33 @@ El panel pasa de 9 a **15 secciones**. Las nuevas rutas son `#/admin/ofertas`, `
 - `npm test`: **263/263**; `npm run format`, `npm run lint`, `npm run check-contrast` (**36/36**), `npm run validate-catalog`, `npm run check-freshness` y `git diff --check` en verde. No se ejecutó Prettier sobre `index.html`.
 - Verificación CDP real en Chrome 158 con perfil aislado y móvil 390 px: **15/15 rutas** renderizan título, tarjetas operativas y 15 enlaces de navegación; sin placeholders, sin desbordamiento horizontal, sin errores JS y sin peticiones HTTP externas. La flag `lista` desactivada oculta la ruta y su enlace.
 - Lighthouse móvil con sesión admin sembrada: `#/admin` **100 / 97**, `#/admin/funciones` **100 / 96** y `#/admin/catalogo` **100 / 97** (Performance / Accesibilidad).
+
+## 24. FASE P3 · Herramientas transversales del panel
+
+El panel pasa a **16 secciones** con `#/admin/herramientas`, accessible sólo para `admin`. `viewer` mantiene el acceso de solo lectura al resto del panel y es redirigido si intenta abrir Herramientas.
+
+### Qué incluye
+
+- **Explorador único** para promociones, beneficios bancarios, sucursales, catálogo local y auditoría. Los cinco conjuntos comparten la misma tabla con `aria-sort` en los encabezados, orden por clic/teclado (Tab, Enter y ← →), búsqueda por tokens, columnas configurables (las obligatorias siempre quedan), paginación de 25 filas y scroll horizontal en móvil.
+- **Selección múltiple** con «seleccionar toda la página», exportación CSV de la selección, borrado y limpieza. Sólo se pueden borrar registros creados en el panel: los ejemplos originales se conservan y un intento de borrarlos se rechaza con un aviso `role="status"`.
+- **Confirmación en dos pasos** por número escrito para borrar y por las palabras `RESTAURAR` e `IMPORTAR` para el resto de acciones destructivas. Sin el texto exacto no se ejecuta nada.
+- **Respaldo y restauración**: exportación JSON de todo el estado local, vista previa de cambios antes de importar y aplicación saneada. El archivo excluye `users`, `session`, `passwordHash`, `salt`, `hash`, `token`, contraseñas y secretos; la importación valida esquema, versión (`v2`), tamaño máximo (2 MB) y tipos antes de mostrar la vista previa. Descarta claves desconocidas con aviso y vuelve a sanear cada clave al persistir.
+- **Restablecimiento** de pedidos, listas, alertas, notificaciones, carritos guardados y registros creados en el panel a sus valores de ejemplo, sin tocar cuentas ni catálogo.
+- **Deshacer** en memoria de la pestaña (máximo 10 entradas) con historial visible. Cada acción destructiva también ofrece «Deshacer» en el toast accesible; usarlo retira la entrada del historial para evitar reiteraciones.
+- **Comparación optimista**: revisiones FNV-1a sobre serialización estable (`stableStringify` / `stateFingerprint`) y escritura CAS (`updateState` + huella esperada). Si otra pestaña cambió el estado, la acción se cancela con aviso en lugar de sobrescribir.
+- **«Probar como usuario»**: desde la barra superior del panel se entra con una cuenta demo local de rol `viewer`, se recuerda el rol previo y se muestra una barra fija «MODO PRUEBA». «Volver al panel» restaura la sesión `admin`. Es una simulación local, no un control de acceso.
+- Toda escritura relevante queda en auditoría con `who, role, action, entity, entityId, before, after, at`. Los datos exportados siguen siendo demostración: `isDemo: true` y etiqueta «Ejemplo»; no se inventan precios verificados ni datos de tarjeta.
+
+### Archivos principales
+
+- `src/admin-tools.js`: helpers puros de tabla, orden, búsqueda, paginación, selección, columnas, CSV, backup, validación, CAS, huellas, deshacer y confirmaciones.
+- `src/admin-tools-session.js`: estado efímero de la sección (selección, columnas, armado, vista previa e historial); nunca se persiste.
+- `src/views/admin-table.js`, `src/views/admin-tools-view.js`, `src/views/admin-tools-actions.js`: render y acciones de los cinco datasets.
+- `src/demo-play.js`, `src/storage.js` (`demoPlay` saneado sin tokens), `src/main.js` (ruta `adminOnly`, barra fija y delegación de eventos) e `index.html`/`styles.css` (shell y estilos con tokens negro/blanco/dorado).
+- `src/views/admin-actions.js` y `src/views/admin-tools-actions.js`: los listeners del contenedor reutilizado resuelven el contexto en cada evento, de modo que las acciones de P2 y P3 siempre apuntan a la sección activa.
+
+### Verificación
+
+- `npm test`: **286/286**; `npm run format`, `npm run lint`, `npm run check-contrast` (**36/36**), `npm run validate-catalog`, `npm run check-freshness` y `git diff --check` en verde. No se ejecutó Prettier sobre `index.html`.
+- Verificación CDP real en Chrome con perfil aislado y móvil 390 px (`up-verify-p3.mjs`): **32/32** comprobaciones. Cubre las 16 rutas, orden con `aria-sort`, búsqueda, columnas, selección, exportación CSV/JSON, borrado con confirmación por número, deshacer desde toast e historial, restablecimiento con `RESTAURAR`, importación validada con `IMPORTAR` y confirmación de que cuentas/sesión sobreviven al respaldo, «Probar como usuario» y regreso al panel. Sin errores JS, sin peticiones externas y sin desbordamiento horizontal.
+- Lighthouse móvil con sesión admin sembrada: `#/admin/herramientas` **99 / 96**, `#/` **95 / 96**, `#/admin` **100 / 96** y `#/admin/funciones` **100 / 96** (Performance / Accesibilidad).

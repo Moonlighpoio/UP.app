@@ -5,6 +5,7 @@ import { state as appState } from '../state.js';
 import { DEMO_PROMOS, DEMO_BANK_BENEFITS } from '../demo-content.js';
 import { REPORT_REASONS, REPORT_STATUSES, reportHistoryFor } from '../reports.js';
 import { auditMarkup, auditJson } from '../admin.js';
+import { renderHerramientas } from './admin-tools-view.js';
 import {
   adminKpis,
   chainCoverage,
@@ -685,6 +686,8 @@ export function adminSectionHtml(sectionId, state, options = {}) {
       return renderSalud(state, options);
     case 'auditoria':
       return renderAuditoria(state, options);
+    case 'herramientas':
+      return renderHerramientas(state, options);
     default:
       return renderResumen(state);
   }
