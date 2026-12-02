@@ -20,6 +20,7 @@ const browserGlobals = {
 };
 
 const nodeGlobals = {
+  Buffer: 'readonly',
   require: 'readonly',
   module: 'writable',
   __dirname: 'readonly',

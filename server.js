@@ -45,6 +45,7 @@ const {
   originOf,
   backoffWithJitter,
 } = require('./lib/link-policy.js');
+const { createAuthStore, SESSION_TTL_MS } = require('./lib/auth-store.js');
 
 const ROOT = __dirname;
 const PORT = Number(process.env.PORT || 3100);
@@ -399,20 +400,31 @@ function createRateLimiter({ limit, windowMs, now = Date.now } = {}) {
   return check;
 }
 
+const AUTH_RATE = { limit: 20, windowMs: 60_000 };
 const checkVerifyRate = createRateLimiter(VERIFY_RATE);
 const checkPricesRate = createRateLimiter(PRICES_RATE);
 const checkAdminRate = createRateLimiter(ADMIN_RATE);
+const checkAuthRate = createRateLimiter(AUTH_RATE);
+
+const authStore = createAuthStore({
+  dir: process.env.UP_AUTH_DIR || path.join(ROOT, 'data'),
+});
 
 // Solo para tests: deja el limitador en estado inicial entre suites.
 function resetRateLimits() {
   checkVerifyRate.reset();
   checkPricesRate.reset();
   resetAdminRate();
+  resetAuthRate();
 }
 
 // Solo para tests: reinicia únicamente el bucket de /api/admin.
 function resetAdminRate() {
   checkAdminRate.reset();
+}
+
+function resetAuthRate() {
+  checkAuthRate.reset();
 }
 
 // Solo para tests: deja caché y circuit breakers en estado inicial.
@@ -742,13 +754,147 @@ function sendStatic(req, res, status, body, type) {
   res.end(zipped);
 }
 
+const AUTH_COOKIE = 'up_session';
+const AUTH_BODY_LIMIT = 8192;
+
+function cookieValue(req, name) {
+  const header = req.headers.cookie;
+  if (typeof header !== 'string') return null;
+  for (const part of header.split(';')) {
+    const [key, ...rest] = part.trim().split('=');
+    if (key !== name) continue;
+    try {
+      return decodeURIComponent(rest.join('='));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function requestSession(req) {
+  try {
+    return authStore.getSession(cookieValue(req, AUTH_COOKIE));
+  } catch (error) {
+    // Un archivo de sesiones corrupto no debe tumbar el servidor ni conceder
+    // acceso: se trata como "sin sesión" y se registra para diagnóstico.
+    console.error('[auth] no se pudo leer la sesión:', error.message);
+    return null;
+  }
+}
+
+function setSessionCookie(res, session, req) {
+  const secure = req.socket.encrypted || process.env.UP_COOKIE_SECURE === '1';
+  const maxAge = Math.max(0, Math.floor(SESSION_TTL_MS / 1000));
+  res.setHeader(
+    'Set-Cookie',
+    `${AUTH_COOKIE}=${encodeURIComponent(session.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
+  );
+}
+
+function clearSessionCookie(res) {
+  res.setHeader('Set-Cookie', `${AUTH_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+}
+
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true; // Cliente no navegador (curl/tests); SameSite=Lax sigue activo.
+  try {
+    return new URL(origin).host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > AUTH_BODY_LIMIT) return { ok: false, status: 413 };
+    chunks.push(chunk);
+  }
+  try {
+    const text = Buffer.concat(chunks).toString('utf8');
+    if (!text) return { ok: true, value: {} };
+    const value = JSON.parse(text);
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      return { ok: false, status: 400 };
+    return { ok: true, value };
+  } catch {
+    return { ok: false, status: 400 };
+  }
+}
+
+function json(res, status, body) {
+  return send(res, status, JSON.stringify(body));
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+
+  // FASE P4: autenticación de backend opcional. La demo estática sigue igual.
+  if (url.pathname.startsWith('/api/auth/')) {
+    try {
+      if (rateLimited(res, checkAuthRate, req)) return;
+      authStore.ensureDemoUsers();
+      const current = requestSession(req);
+
+      if (url.pathname === '/api/auth/me' && req.method === 'GET') {
+        return json(res, 200, {
+          ok: true,
+          authenticated: !!current,
+          user: current?.user || null,
+          mode: 'backend-demo',
+        });
+      }
+
+      if (req.method === 'POST') {
+        if (!sameOrigin(req)) return json(res, 403, { ok: false, error: 'Origen no permitido' });
+        const body = await readJsonBody(req);
+        if (!body.ok) return json(res, body.status, { ok: false, error: 'Cuerpo inválido' });
+
+        if (url.pathname === '/api/auth/register') {
+          // Un registro público nunca puede autoasignarse admin. Sólo un admin
+          // ya autenticado (cookie) o ADMIN_TOKEN puede crear otro admin.
+          const isAdmin = current?.user?.role === 'admin' || adminAuthorized(req);
+          const role = isAdmin ? body.value.role : 'viewer';
+          const result = authStore.register({ ...body.value, role });
+          if (!result.ok) return json(res, result.status, result);
+          // El alta pública inicia sesión; un admin que crea otra cuenta no
+          // debe perder su propia sesión en el proceso.
+          if (!isAdmin) {
+            const session = authStore.createSession(result.user.id);
+            setSessionCookie(res, session, req);
+          }
+          return json(res, 201, { ok: true, user: result.user });
+        }
+        if (url.pathname === '/api/auth/login') {
+          const result = authStore.login(body.value);
+          if (!result.ok) return json(res, result.status, result);
+          setSessionCookie(res, result.session, req);
+          return json(res, 200, { ok: true, user: result.user });
+        }
+        if (url.pathname === '/api/auth/logout') {
+          authStore.logout(cookieValue(req, AUTH_COOKIE));
+          clearSessionCookie(res);
+          return json(res, 200, { ok: true });
+        }
+      }
+      return json(res, 404, { ok: false, error: 'No encontrado' });
+    } catch (error) {
+      console.error('[auth] error interno:', error.message);
+      if (res.headersSent) return res.destroy();
+      return json(res, 500, { ok: false, error: 'Error interno' });
+    }
+  }
 
   // El acceso admin se decide ANTES de cualquier otra ruta o archivo estático.
   if (url.pathname === '/api/admin' || url.pathname.startsWith('/api/admin/')) {
     if (rateLimited(res, checkAdminRate, req)) return;
-    if (!adminAuthorized(req)) {
+    const session = requestSession(req);
+    const authorized = adminAuthorized(req) || session?.user?.role === 'admin';
+    if (!authorized) {
       return send(res, 401, JSON.stringify({ ok: false, error: 'No autorizado' }));
     }
     if (url.pathname === '/api/admin/status') {
@@ -760,6 +906,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/api/admin/health') {
       return send(res, 200, JSON.stringify({ ok: true, status: 'ok' }));
+    }
+    if (url.pathname === '/api/admin/audit' && req.method === 'GET') {
+      return json(res, 200, {
+        ok: true,
+        mode: 'backend-demo',
+        entries: authStore.listAudit(),
+      });
     }
     return send(res, 404, JSON.stringify({ ok: false, error: 'No encontrado' }));
   }
@@ -826,6 +979,11 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
+  try {
+    authStore.ensureDemoUsers();
+  } catch (error) {
+    console.warn('  Aviso: no se pudieron sembrar las cuentas demo:', error.message);
+  }
   server.listen(PORT, () => {
     console.log(`\n  UP · Prototipo corriendo en http://localhost:${PORT}`);
     console.log(
@@ -855,8 +1013,10 @@ module.exports = {
   createRateLimiter,
   resetRateLimits,
   resetAdminRate,
+  resetAuthRate,
   resetIntegrationState,
   chainForUrl,
+  authStore,
   FEED_TTL_MS,
   FEED_SCHEMA_VERSION,
   FEED_BREAKER_THRESHOLD,
@@ -872,6 +1032,7 @@ module.exports = {
   VERIFY_RATE,
   PRICES_RATE,
   ADMIN_RATE,
+  AUTH_RATE,
   NETWORK_TIMEOUT_MS,
   MAX_REDIRECTS,
   SECURITY_HEADERS,

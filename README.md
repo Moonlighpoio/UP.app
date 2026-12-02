@@ -1104,13 +1104,13 @@ El tema vigente es **negro + blanco + dorado** con tokens en `:root`; el texto d
 
 ### API administrativa del servidor
 
-- `server.js` protege `/api/admin` y `/api/admin/*` con un guard anticipado: exige `ADMIN_TOKEN` del entorno (nunca del HTML/JS estático), lo compara en tiempo constante sobre hashes SHA-256 y acepta `x-admin-token` o `Authorization: Bearer …`.
+- `server.js` protege `/api/admin` y `/api/admin/*` con un guard anticipado: exige `ADMIN_TOKEN` del entorno (nunca del HTML/JS estático), lo compara en tiempo constante sobre hashes SHA-256 y acepta `x-admin-token` o `Authorization: Bearer …`. Desde la FASE P4 también acepta una cookie de sesión con rol `admin`; ver §25.
 - Sin token configurado o token inválido responde `401` uniforme (`No autorizado`); con token responde `GET /api/admin/status` y `GET /api/admin/health`. Las rutas administrativas desconocidas responden `404` uniforme para no revelar superficie.
 - Hay rate limit por IP de 20 peticiones por minuto con `429` y cabecera `Retry-After`. Ni el token ni su hash se devuelven en ninguna respuesta.
 
 ### Producción
 
-- Antes de exponer un panel real se requiere autenticación de servidor con sesiones y bcrypt/argon2, HTTPS, 2FA, autorización por rol en backend y auditoría inmutable. El modo tester y las cuentas públicas son sólo demostración local.
+- Antes de exponer un panel real se requiere autenticación de servidor con sesiones y argon2id, HTTPS, 2FA, autorización por rol en backend y auditoría inmutable. La FASE P4 deja cimientos locales verificables (scrypt, sesiones con hash en disco, roles y auditoría JSONL), pero el modo tester y las cuentas públicas siguen siendo sólo demostración local; ver §25.
 
 ### Verificación
 
@@ -1178,3 +1178,60 @@ El panel pasa a **16 secciones** con `#/admin/herramientas`, accessible sólo pa
 - `npm test`: **286/286**; `npm run format`, `npm run lint`, `npm run check-contrast` (**36/36**), `npm run validate-catalog`, `npm run check-freshness` y `git diff --check` en verde. No se ejecutó Prettier sobre `index.html`.
 - Verificación CDP real en Chrome con perfil aislado y móvil 390 px (`up-verify-p3.mjs`): **32/32** comprobaciones. Cubre las 16 rutas, orden con `aria-sort`, búsqueda, columnas, selección, exportación CSV/JSON, borrado con confirmación por número, deshacer desde toast e historial, restablecimiento con `RESTAURAR`, importación validada con `IMPORTAR` y confirmación de que cuentas/sesión sobreviven al respaldo, «Probar como usuario» y regreso al panel. Sin errores JS, sin peticiones externas y sin desbordamiento horizontal.
 - Lighthouse móvil con sesión admin sembrada: `#/admin/herramientas` **99 / 96**, `#/` **95 / 96**, `#/admin` **100 / 96** y `#/admin/funciones` **100 / 96** (Performance / Accesibilidad).
+
+## 25. FASE P4 · Endurecimiento del backend de sesiones y auditoría
+
+Esta fase añade un **backend local opcional** de autenticación y auditoría sin cambiar el comportamiento de la demo estática: GitHub Pages sigue usando `localStorage` y las mismas cuentas públicas de prueba. Los endpoints nuevos sólo existen cuando se ejecuta `npm start`.
+
+### Endpoints
+
+| Método | Ruta | Qué hace |
+| --- | --- | --- |
+| `GET` | `/api/auth/me` | Devuelve `{ ok, authenticated, user, mode: 'backend-demo' }`. Con cookie válida incluye el usuario público (sin hash ni token). |
+| `POST` | `/api/auth/register` | Valida nombre, correo y contraseña, crea la cuenta con `scrypt`, abre sesión y responde `201`. Un registro público siempre queda como `viewer`; sólo una sesión `admin` o `ADMIN_TOKEN` puede crear otro `admin`. |
+| `POST` | `/api/auth/login` | Verifica la contraseña y abre una sesión nueva. Error uniforme `401` para correo inexistente, cuenta inactiva o contraseña incorrecta. |
+| `POST` | `/api/auth/logout` | Invalida la sesión del servidor y borra la cookie. |
+| `GET` | `/api/admin/audit` | Devuelve las últimas entradas de auditoría (más recientes primero). Exige sesión `admin` o `ADMIN_TOKEN`. |
+| `GET` | `/api/admin/status` · `/api/admin/health` | Ya existían; ahora aceptan **cookie de sesión `admin`** además de `ADMIN_TOKEN`. |
+
+### Decisiones de seguridad
+
+- **Contraseñas:** `scrypt` con `N=16384`, `r=8`, `p=1`, sal aleatoria de 16 bytes y clave de 64 bytes. Se compara en tiempo constante. Nunca se persiste ni se devuelve la contraseña original.
+- **Sesiones:** token aleatorio de 32 bytes, TTL de 7 días y expiración comprobada en cada lectura. En `sessions.local.json` sólo se guarda el **hash SHA-256** del token; el valor en claro vive únicamente en la cookie. Se conserva compatibilidad de lectura con archivos anteriores que tuvieran `token`.
+- **Cookie:** `up_session` con `HttpOnly`, `SameSite=Lax`, `Path=/` y `Max-Age`; añade `Secure` cuando hay TLS o `UP_COOKIE_SECURE=1` (útil detrás de un proxy que termina TLS).
+- **CSRF/origen:** toda mutación `POST` exige que el header `Origin` coincida con el `Host`. Los clientes sin `Origin` (curl/tests) siguen permitidos, pero `SameSite=Lax` limita el envío de cookie desde otros sitios.
+- **Fuerza bruta:** rate limit de 20 peticiones por minuto por IP en `/api/auth/*`, con `429` y `Retry-After`. El cuerpo JSON se limita a 8 KB y debe ser un objeto. El login ejecuta `scrypt` incluso cuando el correo no existe (hash de relleno) para no filtrar cuentas por tiempos de respuesta.
+- **Escalada de privilegios:** el rol enviado por un registro anónimo se descarta y se fuerza `viewer`. La promoción a `admin` exige una sesión `admin` vigente o `ADMIN_TOKEN`.
+- **Archivos locales:** `auth.local.json`, `sessions.local.json` y `audit.local.jsonl` se escriben de forma atómica con modo `0600` (directorio `0700`) y están ignorados por git mediante `data/*.local.json*`. La auditoría es append-only en JSONL.
+- **Datos:** la auditoría guarda `action`, `role`, `userId`, `email` y fecha para trazabilidad; no guarda contraseñas, hashes de contraseña ni tokens. Para producción hay que definir retención y base legal conforme a la Ley 19.628/21.719.
+
+### Variables de entorno
+
+Se documentan en `.env.example`:
+
+- `PORT` (por defecto `3100`).
+- `ADMIN_TOKEN` (opcional; sin él `/api/admin` responde `401` salvo sesión `admin`).
+- `UP_AUTH_DIR` (por defecto `./data`).
+- `UP_COOKIE_SECURE=1` cuando el TLS termina en un proxy.
+
+### Qué sigue siendo demo
+
+- El **frontend no cambia**: `src/auth.js` mantiene PBKDF2 local, cuentas demo y sesión en `localStorage`; los endpoints P4 son una base de integración, no un reemplazo silencioso. Así la demo de Pages no depende de un servidor.
+- `npm start` siembra una sola vez las cuentas públicas `admin-demo@ejemplo.cl` y `viewer-demo@ejemplo.cl` con la contraseña pública ya documentada. No son credenciales reales.
+- No hay verificación de correo, recuperación de contraseña, 2FA, revocación global ni bloqueo por cuenta; tampoco se usa una base de datos administrada.
+
+### Límites conocidos para producción real
+
+- Los archivos JSON y el rate limit en memoria sirven para **una instancia**; producción requiere PostgreSQL/SQLite administrado, rate limit distribuido, sesiones revocables y respaldo cifrado.
+- Migrar a `argon2id`, HTTPS obligatorio, verificación de correo, política de contraseñas y bloqueo progresivo.
+- Rotar `ADMIN_TOKEN` y secretos, registrar auditoría en almacenamiento inmutable con retención definida y separar la autorización por rol del cliente.
+- Añadir pruebas de carga, monitoreo y alertas; la auditoría JSONL no rota automáticamente.
+
+### Verificación
+
+- `test/auth-store.test.js`: siembra idempotente, registro/login/logout, expiración, auditoría append-only, hash de token en disco, permisos `0600`, rechazo de contraseñas en claro, límites de entrada y archivos corruptos que no se sobrescriben.
+- `test/server-auth.test.js`: register/me/logout/login por HTTP real, cookie `HttpOnly`/`SameSite`, cookie malformada sin `500`, acceso admin por cookie o `ADMIN_TOKEN`, denegación a `viewer`, auditoría, bloqueo de autoascenso a `admin` y rechazo de origen cruzado.
+- `npm test`: **297/297**; `npm run format:check`, `npm run lint`, `npm run check-contrast` (**36/36**), `npm run validate-catalog`, `npm run check-freshness` y `git diff --check` en verde. No se ejecutó Prettier sobre `index.html`.
+- Prueba manual: `npm start`, luego `curl -i http://127.0.0.1:3100/api/auth/me` y `curl -i -X POST http://127.0.0.1:3100/api/auth/login -H 'content-type: application/json' -d '{"email":"admin-demo@ejemplo.cl","password":"ClaveDePrueba123!"}'`. El `Set-Cookie` debe incluir `HttpOnly` y `SameSite=Lax`.
+- Regresión CDP (`up-verify-p3.mjs`): **32/32** sobre el servidor con P4, sin errores JS, peticiones externas ni desbordamiento.
+- Lighthouse móvil con perfil fresco y sesión admin: `#/` **99 / 96**, `#/admin` **100 / 97** y `#/admin/herramientas` **99 / 97** (Performance / Accesibilidad). Una primera corrida de `#/admin` con el perfil reutilizado midió 75 por un LCP de 8,3 s atribuible a contención de la máquina; la repetición limpia dio 100 / 97.

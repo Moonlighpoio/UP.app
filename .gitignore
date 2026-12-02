@@ -16,6 +16,10 @@ pnpm-debug.log*
 # Datos reales opcionales (la plantilla example sí se versiona)
 data/live-prices.json
 
+# Datos locales sensibles del backend de demo (nunca versionar)
+data/*.local.json
+data/*.local.jsonl
+
 # Sistema operativo / editores
 .DS_Store
 .idea/
