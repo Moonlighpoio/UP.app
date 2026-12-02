@@ -54,6 +54,7 @@ function defaultState() {
     adminQa: {},
     adminErrors: [],
     demoPlay: null,
+    authBackend: null,
   };
 }
 
@@ -422,6 +423,43 @@ function sanitizeDemoPlay(value) {
   };
 }
 
+/** Reflejo público de una sesión backend; nunca guarda la cookie ni el bearer. */
+function sanitizeAuthBackend(value) {
+  if (!isObject(value) || value.active !== true || !isObject(value.user)) return null;
+  const user = value.user;
+  if (typeof user.id !== 'string' || typeof user.email !== 'string') return null;
+  const expiresAt = Number.isFinite(Date.parse(value.session?.expiresAt))
+    ? new Date(value.session.expiresAt).toISOString()
+    : Number.isFinite(Date.parse(value.expiresAt))
+      ? new Date(value.expiresAt).toISOString()
+      : null;
+  if (!expiresAt || Date.parse(expiresAt) <= Date.now()) return null;
+  if (value.session?.token !== 'backend-cookie') return null;
+  return {
+    active: true,
+    user: {
+      id: user.id.slice(0, 120),
+      name: typeof user.name === 'string' ? user.name.slice(0, 80) : '',
+      email: user.email.slice(0, 254),
+      role: user.role === 'admin' ? 'admin' : 'viewer',
+      active: user.active !== false,
+      createdAt: typeof user.createdAt === 'string' ? user.createdAt : null,
+    },
+    session: {
+      token: 'backend-cookie',
+      userId: user.id.slice(0, 120),
+      createdAt: Number.isFinite(Date.parse(value.session?.createdAt))
+        ? new Date(value.session.createdAt).toISOString()
+        : new Date().toISOString(),
+      expiresAt,
+    },
+    expiresAt,
+    syncedAt: Number.isFinite(Date.parse(value.syncedAt))
+      ? new Date(value.syncedAt).toISOString()
+      : new Date().toISOString(),
+  };
+}
+
 function sanitizeAdminErrors(value) {
   if (!Array.isArray(value)) return [];
   return value
@@ -505,6 +543,7 @@ export function loadState() {
       adminQa: sanitizeAdminQa(parsed.adminQa),
       adminErrors: sanitizeAdminErrors(parsed.adminErrors),
       demoPlay: sanitizeDemoPlay(parsed.demoPlay),
+      authBackend: sanitizeAuthBackend(parsed.authBackend),
     };
   } catch {
     try {
@@ -565,6 +604,7 @@ export function clearPersonalData() {
     state.savedCarts = [];
     state.preferences = null;
     state.surveys = [];
+    state.authBackend = null;
   });
 }
 

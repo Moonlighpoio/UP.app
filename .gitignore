@@ -19,6 +19,7 @@ data/live-prices.json
 # Datos locales sensibles del backend de demo (nunca versionar)
 data/*.local.json
 data/*.local.jsonl
+data/*.local.jsonl.*
 
 # Sistema operativo / editores
 .DS_Store

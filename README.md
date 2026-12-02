@@ -1187,11 +1187,11 @@ Esta fase añade un **backend local opcional** de autenticación y auditoría si
 
 | Método | Ruta | Qué hace |
 | --- | --- | --- |
-| `GET` | `/api/auth/me` | Devuelve `{ ok, authenticated, user, mode: 'backend-demo' }`. Con cookie válida incluye el usuario público (sin hash ni token). |
+| `GET` | `/api/auth/me` | Devuelve `{ ok, authenticated, user, expiresAt, csrfToken, mode: 'backend-demo' }`. Con cookie válida incluye el usuario público (sin hash ni token). |
 | `POST` | `/api/auth/register` | Valida nombre, correo y contraseña, crea la cuenta con `scrypt`, abre sesión y responde `201`. Un registro público siempre queda como `viewer`; sólo una sesión `admin` o `ADMIN_TOKEN` puede crear otro `admin`. |
 | `POST` | `/api/auth/login` | Verifica la contraseña y abre una sesión nueva. Error uniforme `401` para correo inexistente, cuenta inactiva o contraseña incorrecta. |
 | `POST` | `/api/auth/logout` | Invalida la sesión del servidor y borra la cookie. |
-| `GET` | `/api/admin/audit` | Devuelve las últimas entradas de auditoría (más recientes primero). Exige sesión `admin` o `ADMIN_TOKEN`. |
+| `GET` | `/api/admin/audit?limit=&offset=` | Página de auditoría, más reciente primero, con `entries`, `total`, `limit`, `offset` y `hasMore`. Exige sesión `admin` o `ADMIN_TOKEN`. |
 | `GET` | `/api/admin/status` · `/api/admin/health` | Ya existían; ahora aceptan **cookie de sesión `admin`** además de `ADMIN_TOKEN`. |
 
 ### Decisiones de seguridad
@@ -1199,7 +1199,7 @@ Esta fase añade un **backend local opcional** de autenticación y auditoría si
 - **Contraseñas:** `scrypt` con `N=16384`, `r=8`, `p=1`, sal aleatoria de 16 bytes y clave de 64 bytes. Se compara en tiempo constante. Nunca se persiste ni se devuelve la contraseña original.
 - **Sesiones:** token aleatorio de 32 bytes, TTL de 7 días y expiración comprobada en cada lectura. En `sessions.local.json` sólo se guarda el **hash SHA-256** del token; el valor en claro vive únicamente en la cookie. Se conserva compatibilidad de lectura con archivos anteriores que tuvieran `token`.
 - **Cookie:** `up_session` con `HttpOnly`, `SameSite=Lax`, `Path=/` y `Max-Age`; añade `Secure` cuando hay TLS o `UP_COOKIE_SECURE=1` (útil detrás de un proxy que termina TLS).
-- **CSRF/origen:** toda mutación `POST` exige que el header `Origin` coincida con el `Host`. Los clientes sin `Origin` (curl/tests) siguen permitidos, pero `SameSite=Lax` limita el envío de cookie desde otros sitios.
+- **CSRF/origen:** toda mutación `POST` exige que el header `Origin` coincida con el `Host` **y** un token CSRF de doble cookie: `up_csrf` (legible por JS, `SameSite=Lax`, sin `HttpOnly`) debe coincidir con el header `x-csrf-token`. `/api/auth/me` emite la cookie y login/register/logout rotan el token. Los clientes sin `Origin` (curl/tests) siguen permitidos, pero `SameSite=Lax` limita el envío de cookie desde otros sitios.
 - **Fuerza bruta:** rate limit de 20 peticiones por minuto por IP en `/api/auth/*`, con `429` y `Retry-After`. El cuerpo JSON se limita a 8 KB y debe ser un objeto. El login ejecuta `scrypt` incluso cuando el correo no existe (hash de relleno) para no filtrar cuentas por tiempos de respuesta.
 - **Escalada de privilegios:** el rol enviado por un registro anónimo se descarta y se fuerza `viewer`. La promoción a `admin` exige una sesión `admin` vigente o `ADMIN_TOKEN`.
 - **Archivos locales:** `auth.local.json`, `sessions.local.json` y `audit.local.jsonl` se escriben de forma atómica con modo `0600` (directorio `0700`) y están ignorados por git mediante `data/*.local.json*`. La auditoría es append-only en JSONL.
@@ -1213,10 +1213,12 @@ Se documentan en `.env.example`:
 - `ADMIN_TOKEN` (opcional; sin él `/api/admin` responde `401` salvo sesión `admin`).
 - `UP_AUTH_DIR` (por defecto `./data`).
 - `UP_COOKIE_SECURE=1` cuando el TLS termina en un proxy.
+- `UP_AUDIT_MAX_BYTES` (por defecto `1000000`) para la rotación de auditoría.
+- `UP_AUTH_RATE_LIMIT` (por defecto `20`) sólo para pruebas automatizadas.
 
 ### Qué sigue siendo demo
 
-- El **frontend no cambia**: `src/auth.js` mantiene PBKDF2 local, cuentas demo y sesión en `localStorage`; los endpoints P4 son una base de integración, no un reemplazo silencioso. Así la demo de Pages no depende de un servidor.
+- El **frontend sigue siendo local por defecto**: `src/auth.js` mantiene PBKDF2 local, cuentas demo y sesión en `localStorage`; desde P5 el backend se activa de forma opt-in con `?auth=backend` (ver §26). Así la demo de Pages no depende de un servidor.
 - `npm start` siembra una sola vez las cuentas públicas `admin-demo@ejemplo.cl` y `viewer-demo@ejemplo.cl` con la contraseña pública ya documentada. No son credenciales reales.
 - No hay verificación de correo, recuperación de contraseña, 2FA, revocación global ni bloqueo por cuenta; tampoco se usa una base de datos administrada.
 
@@ -1225,7 +1227,7 @@ Se documentan en `.env.example`:
 - Los archivos JSON y el rate limit en memoria sirven para **una instancia**; producción requiere PostgreSQL/SQLite administrado, rate limit distribuido, sesiones revocables y respaldo cifrado.
 - Migrar a `argon2id`, HTTPS obligatorio, verificación de correo, política de contraseñas y bloqueo progresivo.
 - Rotar `ADMIN_TOKEN` y secretos, registrar auditoría en almacenamiento inmutable con retención definida y separar la autorización por rol del cliente.
-- Añadir pruebas de carga, monitoreo y alertas; la auditoría JSONL no rota automáticamente.
+- Añadir pruebas de carga, monitoreo y alertas; la rotación local `.1` no sustituye una retención inmutable ni un archivado firmado.
 
 ### Verificación
 
@@ -1235,3 +1237,60 @@ Se documentan en `.env.example`:
 - Prueba manual: `npm start`, luego `curl -i http://127.0.0.1:3100/api/auth/me` y `curl -i -X POST http://127.0.0.1:3100/api/auth/login -H 'content-type: application/json' -d '{"email":"admin-demo@ejemplo.cl","password":"ClaveDePrueba123!"}'`. El `Set-Cookie` debe incluir `HttpOnly` y `SameSite=Lax`.
 - Regresión CDP (`up-verify-p3.mjs`): **32/32** sobre el servidor con P4, sin errores JS, peticiones externas ni desbordamiento.
 - Lighthouse móvil con perfil fresco y sesión admin: `#/` **99 / 96**, `#/admin` **100 / 97** y `#/admin/herramientas` **99 / 97** (Performance / Accesibilidad). Una primera corrida de `#/admin` con el perfil reutilizado midió 75 por un LCP de 8,3 s atribuible a contención de la máquina; la repetición limpia dio 100 / 97.
+
+## 26. FASE P5 · Integración opt-in del frontend con el backend local
+
+La demo de GitHub Pages **no cambia**: sigue arrancando en modo local con `localStorage`, PBKDF2 y las cuentas públicas de prueba. El backend P4 se conecta sólo cuando la persona lo pide expresamente en un servidor local.
+
+### Cómo se activa
+
+- `npm start` y abrir `http://127.0.0.1:3100/?auth=backend`. El modo se guarda en `localStorage` (`up_auth_mode`) y se aplica en las siguientes cargas.
+- `?auth=local` vuelve al modo de demostración sin backend y también queda guardado.
+- El parámetro `auth` se retira de la URL con `history.replaceState` para no ensuciar el enlace; el hash de la ruta se conserva.
+- En `file://` o en `*.github.io` el modo backend se ignora y se fuerza `local`, aunque alguien escriba el parámetro. Los enlaces de cambio de modo aparecen en `#/login`, `#/registro` y en el aviso de cuenta.
+- Si el servidor no responde, la app no se queda en blanco: el bootstrap falla de forma segura, la sesión local sigue disponible y el formulario muestra un error accionable.
+
+### Integración del frontend
+
+- `src/auth-mode.js`: resuelve y persiste el modo, detecta contextos estáticos, genera enlaces de cambio y limpia el query.
+- `src/auth-backend.js`: cliente mínimo de `/api/auth/me|login|register|logout`. Usa `credentials: 'same-origin'`, timeout de 8 s y nunca lee ni guarda el token de sesión: la cookie `up_session` es `HttpOnly`.
+- `state.authBackend` guarda sólo el usuario público (`id`, `name`, `email`, `role`, `active`, `createdAt`) y una sesión sintética `{ token: 'backend-cookie', expiresAt }`. `src/storage.js` la sanea, la descarta si expiró y la borra con «Borrar mis datos».
+- `sessionUser` mantiene la prioridad acordada: «Probar como usuario» local si está activo, luego la sesión backend, por último la sesión local normal.
+- `#/login`, `#/registro` y `#/cuenta` adaptan textos y acciones al modo activo. El cierre de sesión del backend llama a `/api/auth/logout` y limpia el reflejo local aunque la red falle.
+- El carrito, pedidos, favoritos, listas y el panel siguen siendo datos de demostración del navegador. El backend sólo autentica y audita.
+
+### CSRF y respuestas
+
+- Doble cookie: `/api/auth/me` emite `up_csrf` (legible por JS, `SameSite=Lax`, sin `HttpOnly`) y cada mutación `POST` debe enviar el mismo valor en `x-csrf-token`. Login, register y logout rotan el token.
+- Las respuestas de sesión incluyen `expiresAt` y `csrfToken`; el cliente toma el token de la cookie, no del body, para evitar divergencias.
+- Se mantiene la validación de `Origin` contra `Host`, el cuerpo máximo de 8 KB, el rate limit por IP y el error uniforme de credenciales.
+- `#/cuenta/perfil` muestra si la sesión viene del backend o de la demostración local.
+
+### Auditoría paginada y rotación
+
+- `authStore.auditPage({ limit, offset })` lee el archivo activo y el rotado, devuelve como máximo 200 entradas, cuenta el total y calcula `hasMore`. `listAudit()` se conserva como compatibilidad.
+- `GET /api/admin/audit?limit=&offset=` expone la página; requiere sesión `admin` o `ADMIN_TOKEN`.
+- Cuando `audit.local.jsonl` supera `UP_AUDIT_MAX_BYTES` (1 MB por defecto), se renombra a `audit.local.jsonl.1` antes de seguir escribiendo. El archivo rotado mantiene modo `0600` y también queda ignorado por git.
+- La rotación conserva una generación anterior, no un historial infinito. Para producción se requiere almacenamiento inmutable, retención y respaldo cifrado.
+
+### Checklist antes de producción real
+
+- [ ] HTTPS obligatorio, HSTS y cookies `Secure`; `SameSite=Lax` o `Strict` revisado con el flujo real.
+- [ ] Base de datos administrada (PostgreSQL/SQLite gestionado) en lugar de JSON locales; migraciones y respaldo cifrado.
+- [ ] `argon2id` con parámetros revisados, política de contraseñas, verificación de correo, recuperación y bloqueo progresivo.
+- [ ] Rate limit distribuido, revocación global de sesiones, rotación de secretos y `ADMIN_TOKEN` fuera del repositorio.
+- [ ] CSRF y `Origin` verificados también detrás del proxy real; CSP ajustada al dominio de producción.
+- [ ] Autorización por rol en el backend para cada operación, no sólo en la interfaz.
+- [ ] Auditoría inmutable con retención, acceso restringido y base legal conforme a la Ley 19.628/21.719.
+- [ ] Monitoreo, alertas, pruebas de carga, dependencias auditadas y revisión de accesibilidad/Lighthouse en el dominio final.
+- [ ] Datos personales minimizados, consentimiento explícito y borrado verificable; nunca datos de tarjeta.
+
+### Verificación
+
+- `npm test`: **308/308**; `npm run format:check`, `npm run lint`, `npm run check-contrast` (**36/36**), `npm run validate-catalog`, `npm run check-freshness` y `git diff --check` en verde. No se ejecutó Prettier sobre `index.html`.
+- `test/auth-mode.test.js`: modo local por defecto, backend opt-in persistido, `?auth=local`, contextos estáticos, `stripAuthParam` y enlaces de cambio.
+- `test/auth-store.test.js`: rotación a `.1`, permisos `0600`, lectura del archivo rotado y paginación con `total`/`hasMore`.
+- `test/server-auth.test.js`: CSRF ausente y distinto, `Origin` cruzado, `csrfToken`/`expiresAt` en las respuestas, cookie `HttpOnly` y auditoría paginada real.
+- `test/auth.test.js` y `test/storage.test.js`: prioridad de sesiones y saneado de `authBackend` sin tokens ni cookies.
+- Verificación en navegador (CDP, móvil 390 px): **31/31** en activación opt-in, login/registro/logout reales, CSRF, perfil, auditoría paginada y vuelta a modo local; regresión P3 **32/32**. Lighthouse móvil: `#/` **99/96**, `#/admin` **100/97**, `#/admin/herramientas` **99/97** (Performance/Accesibilidad).
+- El service worker sube a `up-static-v7` para que quienes ya visitaron la demo reciban los módulos nuevos en lugar de una copia cacheada.

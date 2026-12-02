@@ -2,6 +2,7 @@
 import { esc, formatCLP } from '../utils.js';
 import { loadState } from '../storage.js';
 import { sessionUser } from '../auth.js';
+import { authModeHref, isBackendMode } from '../auth-mode.js';
 
 export const STATUS_LABELS = {
   recibido: 'Recibido',
@@ -142,7 +143,11 @@ export function accountShell(active, body) {
         </ul>
         <div class="up-account-nav-foot">
           <span class="up-eyebrow">MODO PRUEBA</span>
-          <p>Tus datos viven sólo en este navegador.</p>
+          <p>${
+            isBackendMode()
+              ? 'La sesión la gestiona el backend local; el carrito sigue en este navegador.'
+              : 'Tus datos viven sólo en este navegador.'
+          }</p>
           <button type="button" class="up-link-btn" data-open-onboarding>Preferencias de inicio</button>
           <a class="up-link-btn" href="#/ayuda">Ayuda y contacto</a>
         </div>
@@ -152,6 +157,14 @@ export function accountShell(active, body) {
 }
 
 export function accountNotice() {
+  if (isBackendMode()) {
+    return `
+    <aside class="up-test-notice">
+      <strong>MODO PRUEBA · BACKEND LOCAL</strong>
+      <p>La sesión vive en una cookie HttpOnly del backend local y la contraseña se guarda con scrypt. El carrito y los pedidos siguen en este navegador. No uses datos ni contraseñas reales.</p>
+      <p><a href="${esc(authModeHref('local'))}">Volver al modo local sin backend</a></p>
+    </aside>`;
+  }
   return `
     <aside class="up-test-notice">
       <strong>MODO PRUEBA</strong>

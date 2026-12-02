@@ -400,7 +400,10 @@ function createRateLimiter({ limit, windowMs, now = Date.now } = {}) {
   return check;
 }
 
-const AUTH_RATE = { limit: 20, windowMs: 60_000 };
+const AUTH_RATE = {
+  limit: positiveInt(process.env.UP_AUTH_RATE_LIMIT, 20),
+  windowMs: 60_000,
+};
 const checkVerifyRate = createRateLimiter(VERIFY_RATE);
 const checkPricesRate = createRateLimiter(PRICES_RATE);
 const checkAdminRate = createRateLimiter(ADMIN_RATE);
@@ -408,6 +411,7 @@ const checkAuthRate = createRateLimiter(AUTH_RATE);
 
 const authStore = createAuthStore({
   dir: process.env.UP_AUTH_DIR || path.join(ROOT, 'data'),
+  maxAuditBytes: positiveInt(process.env.UP_AUDIT_MAX_BYTES, 1_000_000),
 });
 
 // Solo para tests: deja el limitador en estado inicial entre suites.
@@ -755,7 +759,17 @@ function sendStatic(req, res, status, body, type) {
 }
 
 const AUTH_COOKIE = 'up_session';
+const CSRF_COOKIE = 'up_csrf';
+const CSRF_HEADER = 'x-csrf-token';
 const AUTH_BODY_LIMIT = 8192;
+const AUTH_COOKIE_MAX_AGE = Math.max(0, Math.floor(SESSION_TTL_MS / 1000));
+
+function appendSetCookie(res, cookie) {
+  const current = res.getHeader('Set-Cookie');
+  if (current == null) res.setHeader('Set-Cookie', [cookie]);
+  else if (Array.isArray(current)) res.setHeader('Set-Cookie', [...current, cookie]);
+  else res.setHeader('Set-Cookie', [current, cookie]);
+}
 
 function cookieValue(req, name) {
   const header = req.headers.cookie;
@@ -783,17 +797,54 @@ function requestSession(req) {
   }
 }
 
+function cookieSecure(req) {
+  return req.socket.encrypted || process.env.UP_COOKIE_SECURE === '1';
+}
+
 function setSessionCookie(res, session, req) {
-  const secure = req.socket.encrypted || process.env.UP_COOKIE_SECURE === '1';
-  const maxAge = Math.max(0, Math.floor(SESSION_TTL_MS / 1000));
-  res.setHeader(
-    'Set-Cookie',
-    `${AUTH_COOKIE}=${encodeURIComponent(session.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
+  appendSetCookie(
+    res,
+    `${AUTH_COOKIE}=${encodeURIComponent(session.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${AUTH_COOKIE_MAX_AGE}${cookieSecure(req) ? '; Secure' : ''}`
   );
 }
 
-function clearSessionCookie(res) {
-  res.setHeader('Set-Cookie', `${AUTH_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+function clearSessionCookie(res, req) {
+  appendSetCookie(
+    res,
+    `${AUTH_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${cookieSecure(req) ? '; Secure' : ''}`
+  );
+}
+
+function newCsrfToken() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+/** Doble cookie: `up_csrf` debe ser legible por JS, por eso no lleva HttpOnly. */
+function setCsrfCookie(res, token, req) {
+  appendSetCookie(
+    res,
+    `${CSRF_COOKIE}=${encodeURIComponent(token)}; SameSite=Lax; Path=/; Max-Age=${AUTH_COOKIE_MAX_AGE}${cookieSecure(req) ? '; Secure' : ''}`
+  );
+}
+
+function ensureCsrf(req, res) {
+  const existing = cookieValue(req, CSRF_COOKIE);
+  if (typeof existing === 'string' && /^[a-f0-9]{64}$/.test(existing)) return existing;
+  const token = newCsrfToken();
+  setCsrfCookie(res, token, req);
+  return token;
+}
+
+function csrfValid(req) {
+  const cookie = cookieValue(req, CSRF_COOKIE);
+  const header = req.headers[CSRF_HEADER];
+  const provided = Array.isArray(header) ? header[0] : header;
+  if (typeof cookie !== 'string' || !cookie || typeof provided !== 'string' || !provided) {
+    return false;
+  }
+  const expected = Buffer.from(cookie);
+  const actual = Buffer.from(provided);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 }
 
 function sameOrigin(req) {
@@ -841,16 +892,24 @@ const server = http.createServer(async (req, res) => {
       const current = requestSession(req);
 
       if (url.pathname === '/api/auth/me' && req.method === 'GET') {
+        const csrfToken = ensureCsrf(req, res);
         return json(res, 200, {
           ok: true,
           authenticated: !!current,
           user: current?.user || null,
+          expiresAt: current?.session?.expiresAt || null,
+          csrfToken,
           mode: 'backend-demo',
         });
       }
 
       if (req.method === 'POST') {
         if (!sameOrigin(req)) return json(res, 403, { ok: false, error: 'Origen no permitido' });
+        // CSRF de doble cookie: un formulario de otro sitio no puede leer
+        // `up_csrf` ni replicarlo en el header.
+        if (!csrfValid(req)) {
+          return json(res, 403, { ok: false, error: 'Token CSRF inválido o ausente' });
+        }
         const body = await readJsonBody(req);
         if (!body.ok) return json(res, body.status, { ok: false, error: 'Cuerpo inválido' });
 
@@ -858,7 +917,8 @@ const server = http.createServer(async (req, res) => {
           // Un registro público nunca puede autoasignarse admin. Sólo un admin
           // ya autenticado (cookie) o ADMIN_TOKEN puede crear otro admin.
           const isAdmin = current?.user?.role === 'admin' || adminAuthorized(req);
-          const role = isAdmin ? body.value.role : 'viewer';
+          // Sin rol explícito, incluso un admin crea cuentas viewer por defecto.
+          const role = isAdmin && body.value.role ? body.value.role : 'viewer';
           const result = authStore.register({ ...body.value, role });
           if (!result.ok) return json(res, result.status, result);
           // El alta pública inicia sesión; un admin que crea otra cuenta no
@@ -866,19 +926,42 @@ const server = http.createServer(async (req, res) => {
           if (!isAdmin) {
             const session = authStore.createSession(result.user.id);
             setSessionCookie(res, session, req);
+            const csrfToken = newCsrfToken();
+            setCsrfCookie(res, csrfToken, req);
+            return json(res, 201, {
+              ok: true,
+              user: result.user,
+              expiresAt: session.expiresAt,
+              csrfToken,
+            });
           }
-          return json(res, 201, { ok: true, user: result.user });
+          return json(res, 201, {
+            ok: true,
+            user: result.user,
+            expiresAt: current?.session?.expiresAt || null,
+            csrfToken: cookieValue(req, CSRF_COOKIE),
+          });
         }
         if (url.pathname === '/api/auth/login') {
           const result = authStore.login(body.value);
           if (!result.ok) return json(res, result.status, result);
           setSessionCookie(res, result.session, req);
-          return json(res, 200, { ok: true, user: result.user });
+          // Se rota el token CSRF al cambiar de sesión.
+          const csrfToken = newCsrfToken();
+          setCsrfCookie(res, csrfToken, req);
+          return json(res, 200, {
+            ok: true,
+            user: result.user,
+            expiresAt: result.session.expiresAt,
+            csrfToken,
+          });
         }
         if (url.pathname === '/api/auth/logout') {
           authStore.logout(cookieValue(req, AUTH_COOKIE));
-          clearSessionCookie(res);
-          return json(res, 200, { ok: true });
+          clearSessionCookie(res, req);
+          const csrfToken = newCsrfToken();
+          setCsrfCookie(res, csrfToken, req);
+          return json(res, 200, { ok: true, csrfToken });
         }
       }
       return json(res, 404, { ok: false, error: 'No encontrado' });
@@ -908,11 +991,11 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, JSON.stringify({ ok: true, status: 'ok' }));
     }
     if (url.pathname === '/api/admin/audit' && req.method === 'GET') {
-      return json(res, 200, {
-        ok: true,
-        mode: 'backend-demo',
-        entries: authStore.listAudit(),
+      const page = authStore.auditPage({
+        limit: url.searchParams.get('limit') ?? 50,
+        offset: url.searchParams.get('offset') ?? 0,
       });
+      return json(res, 200, { ok: true, mode: 'backend-demo', ...page });
     }
     return send(res, 404, JSON.stringify({ ok: false, error: 'No encontrado' }));
   }

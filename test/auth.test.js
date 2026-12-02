@@ -4,10 +4,13 @@ import {
   DEMO_ACCOUNTS,
   DEMO_PASSWORD,
   SESSION_TTL_MS,
+  activeSession,
+  backendSession,
   canWrite,
   constantTimeEqual,
   createSession,
   isAdminUser,
+  isBackendSession,
   isSessionValid,
   loginUser,
   passwordStrength,
@@ -107,6 +110,87 @@ test('usuarios inactivos no pueden iniciar sesión ni conservar sesión', async 
   state.session = createSession(user.id);
   assert.equal(sessionUser(state), null);
   assert.equal((await loginUser(state, { email: user.email, password: DEMO_PASSWORD })).ok, false);
+});
+
+test('sessionUser prioriza demoPlay local, luego backend y por último local', () => {
+  const now = Date.now();
+  const local = {
+    id: 'usr_local',
+    name: 'Local',
+    email: 'local@ejemplo.cl',
+    role: 'admin',
+    active: true,
+  };
+  const demo = {
+    id: 'usr_demo_viewer',
+    name: 'Demo viewer',
+    email: 'viewer-demo@ejemplo.cl',
+    role: 'viewer',
+    active: true,
+  };
+  const state = {
+    users: [local, demo],
+    session: createSession(local.id),
+    demoPlay: null,
+    authBackend: {
+      active: true,
+      user: {
+        id: 'backend_1',
+        name: 'Backend',
+        email: 'backend@ejemplo.cl',
+        role: 'viewer',
+        active: true,
+      },
+      session: {
+        token: 'backend-cookie',
+        userId: 'backend_1',
+        createdAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + 60_000).toISOString(),
+      },
+      expiresAt: new Date(now + 60_000).toISOString(),
+    },
+  };
+
+  assert.equal(isBackendSession(state), true);
+  assert.equal(backendSession(state)?.source, 'backend');
+  assert.equal(sessionUser(state).id, 'backend_1');
+  assert.equal(activeSession(state).source, 'backend');
+
+  state.demoPlay = {
+    active: true,
+    startedAt: new Date(now).toISOString(),
+    previousRole: 'admin',
+    playedRole: 'viewer',
+  };
+  state.session = createSession(demo.id);
+  assert.equal(sessionUser(state).id, 'usr_demo_viewer');
+  assert.equal(activeSession(state).source, 'local');
+
+  state.demoPlay = null;
+  state.session = createSession(local.id);
+  state.authBackend.session.expiresAt = new Date(now - 1000).toISOString();
+  assert.equal(isBackendSession(state), false);
+  assert.equal(sessionUser(state).id, 'usr_local');
+  assert.equal(activeSession(state).source, 'local');
+});
+
+test('sessionUser ignora un authBackend sin token sintético', () => {
+  const state = {
+    users: [],
+    session: null,
+    demoPlay: null,
+    authBackend: {
+      active: true,
+      user: { id: 'b', name: 'B', email: 'b@ejemplo.cl', role: 'admin', active: true },
+      session: {
+        token: 'bearer-real-no-permitido',
+        userId: 'b',
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    },
+  };
+  assert.equal(sessionUser(state), null);
 });
 
 test('la comparación en tiempo constante rechaza longitudes y valores distintos', () => {

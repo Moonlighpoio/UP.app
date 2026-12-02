@@ -12,6 +12,8 @@ import { sessionUser } from './auth.js';
 import { ensureDemoAccounts } from './demo-accounts.js';
 import { isDemoPlay, startDemoPlay, stopDemoPlay } from './demo-play.js';
 import { createRouter } from './router.js';
+import { AUTH_MODE_BACKEND, readAuthMode, stripAuthParam } from './auth-mode.js';
+import { clearBackendSession, syncBackendSession } from './auth-backend.js';
 import { applyDemoData } from './catalog.js';
 import { refreshPrices } from './api.js';
 import { initCart, undoLastCartChange } from './cart.js';
@@ -197,7 +199,13 @@ async function toggleDemoPlay(enter) {
   );
 }
 
-function initApp() {
+async function initApp() {
+  // P5: el backend local es opt-in. En Pages/file:// el modo sigue siendo local.
+  const authMode = readAuthMode();
+  stripAuthParam();
+  if (authMode === AUTH_MODE_BACKEND) await syncBackendSession();
+  else clearBackendSession();
+
   state.cart = loadState().cart;
   // Siembra idempotente de las cuentas públicas de prueba (FASE P1).
   void ensureDemoAccounts();
@@ -816,8 +824,14 @@ function initApp() {
   });
 }
 
+function startApp() {
+  initApp().catch((error) => {
+    console.error('[UP] no se pudo iniciar la app:', error);
+  });
+}
+
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initApp, { once: true });
+  document.addEventListener('DOMContentLoaded', startApp, { once: true });
 } else {
-  initApp();
+  startApp();
 }

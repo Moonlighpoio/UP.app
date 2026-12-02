@@ -105,6 +105,50 @@ test('no sobrescribe un archivo de usuarios corrupto', () => {
   assert.equal(fs.readFileSync(store.files.usersFile, 'utf8'), '{ esto no es json');
 });
 
+test('la auditoría rota a .1 por tamaño y pagina sin perder el archivo rotado', () => {
+  const dir = tmpDir();
+  const store = createAuthStore({
+    dir,
+    now: () => Date.parse('2026-12-01T00:00:00Z'),
+    maxAuditBytes: 700,
+  });
+  for (const n of [1, 2, 3]) {
+    store.audit({ action: `evento_${n}`, detail: 'x'.repeat(200) });
+  }
+  assert.equal(fs.existsSync(store.files.auditArchiveFile), true);
+  assert.equal(fs.statSync(store.files.auditArchiveFile).mode & 0o777, 0o600);
+
+  const chronological = store.readAuditEntries();
+  assert.deepEqual(
+    chronological.map((entry) => entry.action),
+    ['evento_1', 'evento_2', 'evento_3']
+  );
+
+  const first = store.auditPage({ limit: 2, offset: 0 });
+  assert.equal(first.total, 3);
+  assert.equal(first.limit, 2);
+  assert.equal(first.offset, 0);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(
+    first.entries.map((entry) => entry.action),
+    ['evento_3', 'evento_2']
+  );
+
+  const second = store.auditPage({ limit: 2, offset: 2 });
+  assert.equal(second.hasMore, false);
+  assert.deepEqual(
+    second.entries.map((entry) => entry.action),
+    ['evento_1']
+  );
+
+  assert.deepEqual(
+    store.listAudit({ limit: 2 }).map((entry) => entry.action),
+    ['evento_3', 'evento_2']
+  );
+  assert.equal(store.auditPage({ limit: 0 }).limit, 1);
+  assert.equal(store.auditPage({ limit: 9999 }).limit, 200);
+});
+
 test('rechaza registros fuera de límites sin tocar disco', () => {
   const dir = tmpDir();
   const store = createAuthStore({ dir, now: () => Date.parse('2026-12-01T00:00:00Z') });

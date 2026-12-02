@@ -50,6 +50,67 @@ test('un estado corrupto o de otra versión se reinicia sin lanzar', () => {
   });
 });
 
+test('authBackend sólo conserva usuario público y sesión sintética', () => {
+  withStorage(() => {
+    const future = new Date(Date.now() + 60_000).toISOString();
+    const state = loadState();
+    state.authBackend = {
+      active: true,
+      user: {
+        id: 'b1',
+        name: 'Backend',
+        email: 'backend@ejemplo.cl',
+        role: 'admin',
+        active: true,
+        token: 'no-permitido',
+        passwordHash: { salt: 'x', hash: 'y' },
+      },
+      session: {
+        token: 'backend-cookie',
+        userId: 'b1',
+        createdAt: new Date().toISOString(),
+        expiresAt: future,
+        cookie: 'up_session=secreto',
+      },
+      expiresAt: future,
+      syncedAt: new Date().toISOString(),
+      rawCookie: 'up_session=secreto',
+    };
+    saveState(state);
+
+    const loaded = loadState();
+    assert.equal(loaded.authBackend.user.id, 'b1');
+    assert.equal(loaded.authBackend.user.role, 'admin');
+    assert.equal(loaded.authBackend.session.token, 'backend-cookie');
+    assert.equal(loaded.authBackend.expiresAt, future);
+    assert.equal('rawCookie' in loaded.authBackend, false);
+    assert.equal('token' in loaded.authBackend.user, false);
+    assert.equal('cookie' in loaded.authBackend.session, false);
+    assert.equal(JSON.stringify(loaded.authBackend).includes('secreto'), false);
+
+    state.authBackend.session.expiresAt = new Date(Date.now() - 1000).toISOString();
+    saveState(state);
+    assert.equal(loadState().authBackend, null);
+
+    state.authBackend = {
+      active: true,
+      user: { id: 'b1', name: 'Backend', email: 'backend@ejemplo.cl', role: 'viewer' },
+      session: {
+        token: 'bearer-real',
+        userId: 'b1',
+        createdAt: new Date().toISOString(),
+        expiresAt: future,
+      },
+      expiresAt: future,
+    };
+    saveState(state);
+    assert.equal(loadState().authBackend, null);
+
+    clearPersonalData();
+    assert.equal(loadState().authBackend, null);
+  });
+});
+
 test('el carrito se sanea y los datos personales se pueden borrar', () => {
   withStorage(() => {
     const state = loadState();

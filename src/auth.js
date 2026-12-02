@@ -149,10 +149,42 @@ export function isSessionValid(session, { now = Date.now } = {}) {
   return Number.isFinite(expires) && Number.isFinite(current) && expires > current;
 }
 
-export function sessionUser(state) {
+function localSession(state) {
   if (!isSessionValid(state?.session)) return null;
-  const user = state.users.find((candidate) => candidate.id === state.session.userId);
-  return user && user.active !== false ? user : null;
+  const users = Array.isArray(state?.users) ? state.users : [];
+  const user = users.find((candidate) => candidate.id === state.session.userId);
+  if (!user || user.active === false) return null;
+  return { user, session: state.session, source: 'local' };
+}
+
+/** Reflejo de una sesión del backend: la cookie real es HttpOnly. */
+export function backendSession(state) {
+  const backend = state?.authBackend;
+  if (!backend || backend.active !== true || !backend.user) return null;
+  const session = backend.session;
+  if (!session || session.token !== 'backend-cookie' || !isSessionValid(session)) return null;
+  if (backend.user.active === false) return null;
+  return { user: backend.user, session, source: 'backend' };
+}
+
+export function isBackendSession(state) {
+  return !!backendSession(state);
+}
+
+/**
+ * Prioridad de P5: «probar como usuario» restaura una sesión local reversible;
+ * después manda el backend opt-in; por último la sesión local normal.
+ */
+export function activeSession(state) {
+  if (state?.demoPlay?.active === true) {
+    const demo = localSession(state);
+    if (demo) return demo;
+  }
+  return backendSession(state) || localSession(state);
+}
+
+export function sessionUser(state) {
+  return activeSession(state)?.user || null;
 }
 
 /** admin puede escribir; viewer sólo lee. Cuentas inactivas nunca tienen sesión. */

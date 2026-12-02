@@ -1,7 +1,10 @@
 /** Inicio de sesión de prueba (#/login). */
 import { updateStateAsync } from '../storage.js';
 import { DEMO_ACCOUNTS, DEMO_PASSWORD, loginUser } from '../auth.js';
+import { backendLogin } from '../auth-backend.js';
+import { AUTH_MODE_BACKEND, authModeHref, canUseBackend, readAuthMode } from '../auth-mode.js';
 import { ensureDemoAccounts } from '../demo-accounts.js';
+import { esc } from '../utils.js';
 import { accountNotice, clearFormErrors, showFormErrors, updateAuthLinks } from './shared.js';
 import { showToast } from '../ui.js';
 
@@ -9,6 +12,7 @@ export const loginView = {
   element: 'view-dynamic',
   render(container, ctx) {
     const next = ctx.query.get('next') || '#/cuenta';
+    const backendMode = readAuthMode() === AUTH_MODE_BACKEND;
     container.innerHTML = `
       <section class="up-auth-wrap up-container">
         ${accountNotice()}
@@ -16,9 +20,13 @@ export const loginView = {
           Preparando cuentas públicas de prueba…
         </p>
         <div class="up-auth-card">
-          <span class="up-eyebrow">ACCESO DE PRUEBA</span>
+          <span class="up-eyebrow">${backendMode ? 'ACCESO · BACKEND LOCAL' : 'ACCESO DE PRUEBA'}</span>
           <h1 data-view-title tabindex="-1">Ingresa a tu cuenta</h1>
-          <p>Explora y arma tu carrito sin cuenta. Para pagar necesitas una sesión de prueba.</p>
+          <p>${
+            backendMode
+              ? 'La sesión se valida en el servidor local con scrypt y una cookie HttpOnly.'
+              : 'Explora y arma tu carrito sin cuenta. Para pagar necesitas una sesión de prueba.'
+          }</p>
           <form id="login-form" novalidate>
             <label class="up-field">
               <span>Correo</span>
@@ -36,6 +44,13 @@ export const loginView = {
             <p id="forgot-message" class="up-inline-message" role="status" hidden></p>
           </form>
           <p class="up-auth-foot">¿No tienes cuenta? <a href="#/registro?next=${encodeURIComponent(next)}">Regístrate</a></p>
+          ${
+            backendMode
+              ? `<p class="up-auth-foot"><a href="${esc(authModeHref('local'))}">Usar el modo local sin backend</a></p>`
+              : canUseBackend()
+                ? `<p class="up-auth-foot"><a href="${esc(authModeHref('backend'))}">Probar con el backend local</a></p>`
+                : ''
+          }
           <p class="up-auth-foot"><a href="#/">Volver al catálogo</a></p>
         </div>
         <p class="up-sr-only" aria-live="polite" id="login-status"></p>
@@ -52,11 +67,10 @@ export const loginView = {
     seeded
       .then(() => {
         if (!demoNote?.isConnected) return;
-        demoNote.innerHTML = `<strong>CUENTAS DEMO</strong><p>${DEMO_ACCOUNTS.map(
-          (item) => `${item.role}: ${item.email}`
-        ).join(
-          ' · '
-        )} · contraseña pública <code>${DEMO_PASSWORD}</code>. El panel <a href="#/admin">#/admin</a> es sólo local y NO es seguro.</p>`;
+        const accounts = DEMO_ACCOUNTS.map((item) => `${item.role}: ${item.email}`).join(' · ');
+        demoNote.innerHTML = backendMode
+          ? `<strong>CUENTAS DEMO DEL BACKEND</strong><p>${accounts} · contraseña pública <code>${esc(DEMO_PASSWORD)}</code>. El servidor local usa scrypt, sesiones con cookie HttpOnly y auditoría en disco.</p>`
+          : `<strong>CUENTAS DEMO</strong><p>${accounts} · contraseña pública <code>${esc(DEMO_PASSWORD)}</code>. El panel <a href="#/admin">#/admin</a> es sólo local y NO es seguro.</p>`;
       })
       .catch(() => {
         if (demoNote?.isConnected)
@@ -75,14 +89,18 @@ export const loginView = {
       button.textContent = 'Verificando…';
       try {
         await seeded;
-        const result = await updateStateAsync((state) => loginUser(state, input));
+        const result = backendMode
+          ? await backendLogin(input)
+          : await updateStateAsync((state) => loginUser(state, input));
         if (!result.ok) {
-          showFormErrors(form, result.errors);
-          status.textContent = 'No se pudo iniciar sesión.';
+          if (result.errors?.length) showFormErrors(form, result.errors);
+          status.textContent = result.message || 'No se pudo iniciar sesión.';
           return;
         }
         updateAuthLinks();
-        showToast('Sesión de prueba iniciada');
+        showToast(
+          backendMode ? 'Sesión iniciada en el backend local' : 'Sesión de prueba iniciada'
+        );
         container.ownerDocument.defaultView.location.hash = next.startsWith('#/')
           ? next
           : '#/cuenta';
@@ -97,8 +115,9 @@ export const loginView = {
 
     forgotBtn.onclick = () => {
       forgotMessage.hidden = false;
-      forgotMessage.textContent =
-        'Modo prueba: no hay recuperación real. Usa un correo de prueba y regístrate de nuevo.';
+      forgotMessage.textContent = backendMode
+        ? 'Modo prueba: el backend local no envía correos. Usa una cuenta demo o crea otra con un correo de prueba.'
+        : 'Modo prueba: no hay recuperación real. Usa un correo de prueba y regístrate de nuevo.';
     };
   },
   destroy() {},

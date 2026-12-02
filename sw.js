@@ -3,7 +3,7 @@
  * Sólo recursos del mismo origen. Nunca intercepta /api/* ni guarda datos personales.
  * Precarga el app shell mínimo; el resto de módulos se cachean al navegar.
  */
-const CACHE = 'up-static-v6';
+const CACHE = 'up-static-v7';
 
 const CORE = [
   './',

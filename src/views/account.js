@@ -1,7 +1,14 @@
 /** Área de cuenta de prueba: resumen, pedidos, direcciones, favoritos y perfil. */
 import { esc } from '../utils.js';
 import { loadState, updateState, clearPersonalData } from '../storage.js';
-import { logoutUser, sessionUser, isSessionValid } from '../auth.js';
+import {
+  activeSession,
+  isBackendSession,
+  isSessionValid,
+  logoutUser,
+  sessionUser,
+} from '../auth.js';
+import { backendLogout } from '../auth-backend.js';
 import { getProduct, state as catalogState } from '../state.js';
 import { favoriteProducts, toggleFavorite } from '../favorites.js';
 import { addBuyAgainToCart, buyAgainProducts } from '../recommendations.js';
@@ -121,13 +128,24 @@ function renderShell(container, active, body) {
   container.innerHTML = accountShell(active, body);
 }
 
+async function closeActiveSession() {
+  const current = loadState();
+  const backend = isBackendSession(current) && current.demoPlay?.active !== true;
+  if (backend) {
+    await backendLogout();
+    showToast('Sesión del backend local cerrada');
+  } else {
+    updateState((state) => logoutUser(state));
+    showToast('Sesión de prueba cerrada');
+  }
+  updateAuthLinks();
+  globalThis.location.hash = '#/';
+}
+
 function bindCommon(container) {
   container.onclick = (event) => {
     if (event.target.closest('[data-logout]')) {
-      updateState((state) => logoutUser(state));
-      updateAuthLinks();
-      showToast('Sesión de prueba cerrada');
-      globalThis.location.hash = '#/';
+      void closeActiveSession();
       return;
     }
     const buyAll = event.target.closest('[data-buy-again]');
@@ -158,10 +176,14 @@ function bindCommon(container) {
       return;
     }
     if (event.target.closest('[data-clear-confirm]')) {
-      clearPersonalData();
-      updateAuthLinks();
-      showToast('Datos personales de prueba borrados');
-      globalThis.location.hash = '#/';
+      void (async () => {
+        const current = loadState();
+        if (isBackendSession(current) && current.demoPlay?.active !== true) await backendLogout();
+        clearPersonalData();
+        updateAuthLinks();
+        showToast('Datos personales de prueba borrados');
+        globalThis.location.hash = '#/';
+      })();
     }
   };
 }
@@ -401,8 +423,9 @@ function bindBenefits(container) {
 
 function profileBody() {
   const state = loadState();
-  const user = sessionUser(state);
-  const expires = state.session?.expiresAt;
+  const active = activeSession(state);
+  const user = active?.user || sessionUser(state);
+  const expires = active?.session?.expiresAt;
   return `
     <div class="up-section-head up-section-head--account">
       <span class="up-eyebrow">PERFIL</span>
@@ -413,7 +436,8 @@ function profileBody() {
       <dl class="up-profile-list">
         <div><dt>Nombre</dt><dd>${esc(user?.name || '—')}</dd></div>
         <div><dt>Correo</dt><dd>${esc(user?.email || '—')}</dd></div>
-        <div><dt>Sesión válida hasta</dt><dd>${isSessionValid(state.session) ? formatDateTime(expires) : 'Sesión expirada'}</dd></div>
+        <div><dt>Sesión válida hasta</dt><dd>${isSessionValid(active?.session) ? formatDateTime(expires) : 'Sesión expirada'}</dd></div>
+        <div><dt>Origen de la sesión</dt><dd>${active?.source === 'backend' ? 'Backend local (cookie HttpOnly)' : 'Demostración en este navegador'}</dd></div>
       </dl>
       <button type="button" class="up-btn-secondary" data-logout>Cerrar sesión</button>
     </section>
