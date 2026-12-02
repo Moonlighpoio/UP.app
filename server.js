@@ -137,6 +137,18 @@ const SECURITY_HEADERS = {
   ].join('; '),
 };
 
+/**
+ * Nunca se sirven dotfiles (`.git`, `.env`) ni los archivos locales de auth.
+ * El resto de `data/` sigue público porque la demo estática lo necesita.
+ */
+function isPrivateStaticPath(relPath) {
+  const segments = String(relPath).split('/').filter(Boolean);
+  if (!segments.length) return false;
+  if (segments.some((segment) => segment.startsWith('.'))) return true;
+  const base = segments[segments.length - 1];
+  return /\.local\.(json|jsonl)(\.\d+)?$/i.test(base);
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -596,8 +608,7 @@ async function verifyLink(raw, deps = {}) {
   }
 
   crawlDelayMs = robots.crawlDelayMs || 0;
-  const conditional =
-    deps.conditional || conditionalHeaders(deps.etag, deps.lastModified);
+  const conditional = deps.conditional || conditionalHeaders(deps.etag, deps.lastModified);
 
   let currentUrl = cacheKey;
   let hops = 0;
@@ -654,7 +665,8 @@ async function verifyLink(raw, deps = {}) {
             status: res.status,
             chain,
             paused: true,
-            error: 'Redirección a cola de espera/control de acceso; verificación pausada, sin evasión',
+            error:
+              'Redirección a cola de espera/control de acceso; verificación pausada, sin evasión',
             finalUrl: next,
             checkedAt: new Date(now()).toISOString(),
           };
@@ -882,7 +894,12 @@ function json(res, status, body) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  } catch {
+    return send(res, 400, 'Bad request', 'text/plain; charset=utf-8');
+  }
 
   // FASE P4: autenticación de backend opcional. La demo estática sigue igual.
   if (url.pathname.startsWith('/api/auth/')) {
@@ -1039,13 +1056,19 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, JSON.stringify(result));
   }
 
-  const rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    return send(res, 400, 'Bad request', 'text/plain; charset=utf-8');
+  }
+  const rel = pathname === '/' ? '/index.html' : pathname;
   const filePath = path.resolve(ROOT, '.' + rel);
   if (!filePath.startsWith(ROOT + path.sep) && filePath !== path.join(ROOT, 'index.html')) {
     return send(res, 403, 'Forbidden', 'text/plain; charset=utf-8');
   }
-  // La BD es fuente interna: nunca se sirve como archivo estático.
-  if (path.extname(filePath).toLowerCase() === '.sqlite') {
+  // La BD es fuente interna y los archivos de auth contienen hashes: nunca se sirven.
+  if (isPrivateStaticPath(rel) || path.extname(filePath).toLowerCase() === '.sqlite') {
     return send(res, 403, 'Forbidden', 'text/plain; charset=utf-8');
   }
 

@@ -1,5 +1,6 @@
 import { before, after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -410,6 +411,47 @@ test('todas las respuestas incluyen headers de seguridad', async () => {
     // Ya no se permite CORS abierto: todo consumo es mismo origen.
     assert.equal(res.headers.get('access-control-allow-origin'), null);
   }
+});
+
+test('una URL con porcentaje malformado responde 400 sin tumbar el servidor', async () => {
+  const status = await new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: server.address().port,
+        path: '/%E0%A4%A',
+        method: 'GET',
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(status, 400);
+  assert.equal((await fetch(`${base}/api/health`)).status, 200);
+});
+
+test('no sirve dotfiles, metadatos del repo ni archivos locales de auth', async () => {
+  const privatePaths = [
+    '/.env',
+    '/.env.example',
+    '/.git/config',
+    '/.github/workflows/ci.yml',
+    '/data/auth.local.json',
+    '/data/sessions.local.json',
+    '/data/audit.local.jsonl',
+    '/data/audit.local.jsonl.1',
+  ];
+  for (const pathname of privatePaths) {
+    const res = await fetch(`${base}${pathname}`);
+    assert.equal(res.status, 403, pathname);
+  }
+  // La demo estática sigue disponible.
+  assert.equal((await fetch(`${base}/data/demo.js`)).status, 200);
+  assert.equal((await fetch(`${base}/index.html`)).status, 200);
 });
 
 test('GET /api/verify-link devuelve 429 con Retry-After al exceder el límite', async () => {

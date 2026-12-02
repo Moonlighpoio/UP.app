@@ -840,7 +840,9 @@ npm run validate-catalog && npm run check-freshness && npm test
 
 ## 14. Entrega final y checklist
 
-Última revisión documental: **24-11-2026**. Alcance congelado: prototipo funcional + demo pública. No existe conexión comercial con supermercados ni precios en tiempo real.
+Última revisión documental: **02-12-2026**. Alcance congelado: prototipo funcional + demo pública. No existe conexión comercial con supermercados ni precios en tiempo real.
+
+Estado de la entrega: **310/310 tests**, gates de calidad en verde, PWA instalable y autenticación de demostración (local por defecto y backend local opt-in). El detalle de la auditoría de cierre está en [§27](#27-cierre-final-del-prototipo).
 
 ### 14.1 Entregas ejecutadas en este repositorio
 
@@ -872,6 +874,19 @@ npm run validate-catalog && npm run check-freshness && npm test
 | Corrección Fase 4 · Enlaces | `c492284` | Migración 003, robots + ritmo 1,5–2 s, piloto Jumbo 30/30 en `url_queue`, ofertas `pending` y 113/113 tests |
 | Corrección Fase 5 · Verificación ampliada | `e5b2662` | Migración 004, 150 enlaces sin URL inventada, `--all`/`--chain`, pausa ante colas, ofertas `pending` y 115/115 tests |
 | Corrección Fase 6 · Precios verificados | `0c0f85b` | Migración 005, adapter Pricto, `npm run sync`, TTL por fuente 15 min/48 h, atribución en UI, fail-closed y 133/133 tests; sin key aún no hay precios reales |
+| FASE U1 · Confianza en los datos | `8a6c2ce` | Sellos de frescura, reportes de precio y ayuda de datos; estado local borrable |
+| FASE U2 · Búsqueda y descubrimiento | `6d5d74d` | Combobox tolerante, búsquedas recientes saneadas y escáner GTIN opcional |
+| FASE U3 · Mi lista y optimizador | `4e86ed7` | Listas persistentes, cantidades, notas y comparación «dónde me conviene comprar» |
+| FASE U4 · Favoritos y alertas | `884ab92` | Favoritos, comparador de hasta 3 productos, alertas e historial de compra |
+| FASE U5 · Carrito y pago simulado | `ff60dfc` | Ahorro estimado, deshacer, entrega/retiro y checkout sin datos de tarjeta |
+| FASE U6 · Móvil, PWA y onboarding | `cd77981` | Navegación móvil, service worker, uso sin conexión y encuesta local |
+| FASE U7 · Calidad transversal | `4bc764e` + `dd64d04` | Estados uniformes, privacidad local, analítica de UI y carga diferida |
+| FASE P1 · Acceso y panel | `6f69844` | Cuentas demo, roles, panel administrador y auditoría |
+| FASE P2 · Secciones operativas | `7cf9b0c` | Consumo de feature flags y secciones operativas del panel |
+| FASE P3 · Herramientas | `0f1b230` | Búsqueda de comandos, métricas y herramientas transversales |
+| FASE P4 · Sesiones y auditoría | `f9ead2e` | Backend local de auth, cookies `HttpOnly`, CSRF y auditoría paginada |
+| FASE P5 · Integración opt-in | `70ab99c` | Frontend conectado al backend local sólo con `?auth=backend`; Pages sigue local |
+| Cierre final · Auditoría | este commit | Fixes de URL malformada y archivos privados; README al día y 310/310 tests |
 
 ### 14.2 Checklist de verificación
 
@@ -879,9 +894,10 @@ npm run validate-catalog && npm run check-freshness && npm test
 npm ci
 npm run lint
 npm run format:check
-npm test                          # 133/133
+npm run check-contrast            # 36/36 pares WCAG AA
+npm test                          # 310/310
 npm run validate-catalog
-npm run check-freshness            # TTL 15 min / 48 h pricto
+npm run check-freshness           # TTL 15 min / 48 h pricto
 # npm run verify-links -- --all --dry-run --limit=1  # manual, todas las cadenas; no se ejecuta en CI
 # export PRICTO_API_KEY=<sk_live_...> && npm run sync -- --dry-run  # manual con key; no se ejecuta en CI ni se commitea la key
 npx prettier --check styles.css
@@ -897,7 +913,7 @@ Además, en cada push a `main` se verifica: CI **success**, demo pública **200*
 ### 14.3 Decisiones congeladas
 
 - **Dinero:** `platformFee = Σ round(subtotalPorCadena × 0.01)`; `payout = subtotal − fee`; `totalCobrado = subtotalProductos + despachoTotal`. El fee **no** se agrega al cobro.
-- **Visual:** tema claro con fondo `#F6F6F3`, superficie `#FFFFFF`, texto `#1A1A1A`, borde `#E4E4E0`, marca `#111111` y único acento `#ffc700` reservado al CTA principal y al estado activo del menú. Se usan **Inter** en toda la UI y `tabular-nums` en precios; no hay Tailwind, vidrio, blur, `Libre Caslon Text`, `IBM Plex Mono` ni `DotGothic16`. Radios 12/10/999 px y dos niveles de sombra.
+- **Visual:** tema oscuro con fondo `#0b0b0c`, superficie `#141416`, texto `#f5f5f2`, borde `#2a2a2e` y dorado `#d4af37` como acento único; `--on-gold: #111111` para texto sobre dorado. Se usan **Inter** en la UI y `Libre Caslon Text` sólo en la marca, con `tabular-nums` en precios. No hay Tailwind, vidrio ni blur. Radios 12/10/999 px y dos niveles de sombra. El contraste se valida con `npm run check-contrast` (36/36 pares AA).
 - **Datos:** solo feeds/APIs autorizados; URL canónica o fallback exacto por SKU/GTIN. Nunca scraping, evasión de antibots ni búsqueda por nombre.
 - **Dependencias:** cero dependencias en runtime; solo `eslint@9` y `prettier@3` como devDependencies. Módulos ES nativos, sin bundler.
 - **Deploy:** GitHub Pages desde `main` / raíz con `.nojekyll`; el front detecta `github.io` y activa modo demo estático. No cambiar la fuente de deployment.
@@ -906,15 +922,17 @@ Además, en cada push a `main` se verifica: CI **success**, demo pública **200*
 ### 14.4 Límites conocidos
 
 - No hay precios reales, PSP real, emisión de DTE ni logística real: el checkout y el comprobante son simulados.
-- No hay autenticación, backend persistente ni PWA. La caché y los circuit breakers viven en memoria y se reinician con el proceso.
-- Abrir `index.html` por `file://` no funciona por CORS de módulos ES; usar `npm start` o la demo de Pages.
+- La autenticación es de demostración. El modo local usa PBKDF2 en el navegador; el backend opt-in guarda usuarios, sesiones y auditoría en JSON locales (`data/*.local.json*`, ignorados por git). No hay base de datos administrada, verificación de correo ni recuperación de contraseña.
+- La PWA existe (service worker `up-static-v7`, `manifest.webmanifest` y `offline.html`), pero no incluye push, background sync ni instalación forzada. La caché y los circuit breakers del servidor viven en memoria y se reinician con el proceso.
+- Abrir `index.html` por `file://` no funciona por CORS de módulos ES; usar `npm start` o la demo de Pages. En `file://` y en `*.github.io` el modo backend se ignora y se fuerza `local`.
 - GitHub Actions avisa que las actions con Node 20 se fuerzan a Node 24 en el runner, y npm avisa que ESLint 9 está deprecated. Ambos son avisos, no fallos; la decisión de permanecer en 9 está registrada en [§9](#9-calidad-y-ci).
 
 ### 14.5 Mantenimiento mínimo
 
 - **Nuevo producto:** agregarlo en `data/demo.js`, su SVG en `assets/products/` y cubrir la heurística si cambia el formato del detalle.
 - **Feed real:** seguir [§3.1](#31-api-oficial--convenio-recomendado) o [§3.2](#32-archivo-de-precios-reales); nunca commitear `data/live-prices.json`.
-- **Identidad visual:** cambiar los tokens en `:root` de `styles.css` y revalidar el contraste del acento amarillo.
+- **Identidad visual:** cambiar los tokens en `:root` de `styles.css` y revalidar `npm run check-contrast`; el dorado nunca se usa como texto sobre blanco.
+- **Auth backend:** si se toca `lib/auth-store.js` o `src/auth-backend.js`, repetir `test/auth-store.test.js`, `test/server-auth.test.js` y la verificación CDP opt-in; nunca commitear `data/*.local.json*` ni secretos.
 - **Deploy:** repetir los comandos de [§9](#9-calidad-y-ci) antes de dar por cerrada cualquier entrega.
 
 ## 15. FASE U1 · Confianza en los datos
@@ -1287,10 +1305,60 @@ La demo de GitHub Pages **no cambia**: sigue arrancando en modo local con `local
 
 ### Verificación
 
-- `npm test`: **308/308**; `npm run format:check`, `npm run lint`, `npm run check-contrast` (**36/36**), `npm run validate-catalog`, `npm run check-freshness` y `git diff --check` en verde. No se ejecutó Prettier sobre `index.html`.
+- `npm test`: **308/308** en P5 y **310/310** tras las regresiones del cierre final ([§27](#27-cierre-final-del-prototipo)); `npm run format:check`, `npm run lint`, `npm run check-contrast` (**36/36**), `npm run validate-catalog`, `npm run check-freshness` y `git diff --check` en verde. No se ejecutó Prettier sobre `index.html`.
 - `test/auth-mode.test.js`: modo local por defecto, backend opt-in persistido, `?auth=local`, contextos estáticos, `stripAuthParam` y enlaces de cambio.
 - `test/auth-store.test.js`: rotación a `.1`, permisos `0600`, lectura del archivo rotado y paginación con `total`/`hasMore`.
 - `test/server-auth.test.js`: CSRF ausente y distinto, `Origin` cruzado, `csrfToken`/`expiresAt` en las respuestas, cookie `HttpOnly` y auditoría paginada real.
 - `test/auth.test.js` y `test/storage.test.js`: prioridad de sesiones y saneado de `authBackend` sin tokens ni cookies.
 - Verificación en navegador (CDP, móvil 390 px): **31/31** en activación opt-in, login/registro/logout reales, CSRF, perfil, auditoría paginada y vuelta a modo local; regresión P3 **32/32**. Lighthouse móvil: `#/` **99/96**, `#/admin` **100/97**, `#/admin/herramientas` **99/97** (Performance/Accesibilidad).
 - El service worker sube a `up-static-v7` para que quienes ya visitaron la demo reciban los módulos nuevos en lugar de una copia cacheada.
+
+## 27. Cierre final del prototipo
+
+Auditoría de cierre: **02-12-2026**. Alcance: repositorio completo, dependencias, servidor estático, autenticación de demostración, accesibilidad, gates y demo pública. No se añadió funcionalidad nueva; sólo se corrigieron defectos reales y se puso la documentación al día.
+
+### 27.1 Hallazgos corregidos
+
+| Hallazgo | Riesgo | Corrección |
+|---|---|---|
+| Una URL con porcentaje malformado (`/%E0%A4%A`) lanzaba `URIError: URI malformed` al decodificar el path | Un solo request tumbaba el proceso Node (`server.js`) | `decodeURIComponent` envuelto en `try/catch`; responde **400** y el servidor sigue vivo. Regresión en `test/server.test.js`. |
+| El servidor estático podía servir dotfiles y archivos locales de auth | Exposición de `/.git/*`, `/.env*` y de `data/auth.local.json`, `sessions.local.json`, `audit.local.jsonl[.1]` (hashes y sesiones) | `isPrivateStaticPath()` bloquea segmentos que empiezan por `.` y archivos `*.local.json[jsonl]`; responde **403**. `data/demo.js`, `index.html`, `styles.css` y el resto de assets siguen en **200**. Regresión con 8 rutas privadas. |
+| README §14 describía un estado anterior | Documentaba 133 tests, tema claro/amarillo y ausencia de auth/backend/PWA | §14 actualizado a 310 tests, tema negro/blanco/dorado, auth de demostración, backend opt-in y PWA. Este §27 consolida la auditoría. |
+
+### 27.2 Revisión de seguridad
+
+- **Dependencias:** `npm audit --omit=dev` → **0 vulnerabilidades**. Sin dependencias de runtime; sólo `eslint@9` y `prettier@3` como devDependencies. El aviso de deprecación de ESLint 9 es conocido y está registrado en [§9](#9-calidad-y-ci).
+- **SSRF:** `/api/verify-link` sólo acepta enlaces de la whitelist (`allowedLink`), sigue redirecciones con `redirect: 'manual'`, valida cada salto, respeta `robots.txt`, aplica timeout y limita la cadena. No hay fetch a URLs arbitrarias del usuario.
+- **XSS:** sin `eval`, `new Function` ni `document.write`; los `innerHTML` revisados usan `esc()` o plantillas con datos estáticos. CSP activa (`script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`, `base-uri 'self'`).
+- **Secretos:** no hay claves ni tokens reales versionados. `.gitignore` cubre `data/*.local.json*`, `data/live-prices.json` y los archivos de auditoría; `.env.example` sólo contiene marcadores.
+- **Servidor estático:** path traversal codificado responde **403**, `.sqlite` nunca se sirve, los archivos privados responden **403** y una URL malformada responde **400** sin caídas.
+- **Auth de demostración:** el modo local usa PBKDF2 en el navegador; el backend opt-in usa cookie `HttpOnly`/`SameSite=Lax`, doble cookie CSRF, validación de `Origin`, rate limit, error uniforme de credenciales y auditoría append-only con permisos `0600`. Sigue siendo demo: el checklist de producción real está en [§26](#26-fase-p5--integración-opt-in-del-frontend-con-el-backend-local).
+
+### 27.3 Gates finales
+
+| Gate | Resultado |
+|---|---|
+| `npm test` | **310/310** |
+| `npm run lint` | verde (sintaxis + ESLint) |
+| `npm run format:check` | verde |
+| `npx prettier --check styles.css` | verde |
+| `npm run check-contrast` | **36/36** pares WCAG AA |
+| `npm run validate-catalog` | 30 productos · 180 ofertas · 153 `match_queue` · 150 `url_queue` |
+| `npm run check-freshness` | 0 verificadas vencidas · 180 `pending` · procedencia completa |
+| `git diff --check` | sin errores de whitespace |
+| `npm audit --omit=dev` | **0 vulnerabilidades** |
+
+No se ejecutó Prettier sobre `index.html`; `format:check` no cubre `server.js` ni `README.md`.
+
+### 27.4 Verificación manual y en navegador
+
+- Servidor local con `ADMIN_TOKEN` y `UP_AUTH_DIR` temporal: `/%E0%A4%A` → **400**; `/.env`, `/.git/config`, `/.github/workflows/ci.yml`, `data/*.local.json*` → **403**; `/`, `/index.html`, `/src/main.js`, `/data/demo.js`, `/sw.js` → **200**; `/api/health` sigue respondiendo **200** después de los intentos.
+- Traversal codificado (`/%2e%2e%2fpackage.json`, `/..%2fpackage.json`) → **403**; `.sqlite` → **403**. Las rutas `/../package.json` que el parser URL normaliza a `/package.json` sirven un archivo público del repo, igual que en GitHub Pages; no escapan del directorio raíz.
+- CDP móvil 390 px: P5 **31/31** (opt-in, login/registro/logout, CSRF, perfil, auditoría paginada, vuelta a local) y regresión P3 **32/32**; sin errores JS, sin peticiones externas y sin desbordamiento horizontal.
+- Lighthouse móvil con perfil limpio y sesión admin: `#/` **93 / 96**, `#/admin` **100 / 97**, `#/admin/herramientas` **98 / 97** (Performance / Accesibilidad). Una corrida anterior de `#/` había medido 99; la variación es de la VM y ambos resultados superan los umbrales de **≥90 / ≥95**.
+
+### 27.5 Límites y siguiente paso
+
+- El prototipo sigue sin precios reales, PSP, DTE ni logística: el checkout y el comprobante son simulados. La sincronización con Pricto requiere una key `sk_live_` del usuario y no se ejecuta en CI.
+- La autenticación es de demostración; el backend local es opt-in y guarda JSON locales ignorados por git. Para producción faltan HTTPS/HSTS, base de datos administrada, `argon2id`, verificación de correo, rate limit distribuido, autorización por rol en backend y auditoría inmutable.
+- La demo pública de GitHub Pages se mantiene en modo local con `localStorage`; no depende del backend. El siguiente paso de producto es conseguir datos autorizados y reemplazar la capa demo por feeds reales, sin relajar los gates de este cierre.
