@@ -420,7 +420,7 @@ function processReindexQueue(db, { now = Date.now, dryRun = false, limit = 100 }
         updateOffer.run(stamp, row.offer_id);
         summary.demoted += 1;
         if (fallback) {
-          const changed = updateQueueUrl.run(stamp, row.product_id, row.chain_id).changes;
+          const changed = updateQueueUrl.run(fallback, stamp, row.product_id, row.chain_id).changes;
           if (!changed) {
             insertQueueUrl.run(row.product_id, row.chain_id, fallback, stamp, stamp);
           }

@@ -472,4 +472,10 @@ test('GET /api/feed-status expone TTL, caché y breakers sin red externa', async
   assert.equal(typeof json.cache, 'object');
   assert.ok(json.breakers.upstream);
   assert.ok(json.breakers.links);
+  // FASE D1: el estado expone cobertura y cola de reindexación sin red externa.
+  assert.equal(json.coverage.total, 180);
+  assert.equal(json.coverage.canonical + json.coverage.exact, json.coverage.linkable);
+  assert.ok(
+    ['pending', 'resolved', 'exhausted'].every((key) => Number.isInteger(json.reindex[key]))
+  );
 });
