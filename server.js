@@ -28,7 +28,13 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
-const { readCatalogPayload } = require('./scripts/catalog-db.js');
+const {
+  readCatalogPayload,
+  openCatalogDb,
+  recordLinkVerification,
+  readSkuMappingCoverage,
+  processReindexQueue,
+} = require('./scripts/catalog-db.js');
 const {
   CHAIN_IDS,
   PAUSE_STATUSES,
@@ -1033,6 +1039,27 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/api/feed-status') {
     if (rateLimited(res, checkPricesRate, req)) return;
+    let coverage = null;
+    let reindex = null;
+    try {
+      const db = openCatalogDb({ readOnly: true });
+      try {
+        coverage = readSkuMappingCoverage(db);
+        reindex = {
+          pending: db
+            .prepare("SELECT COUNT(*) AS n FROM reindex_queue WHERE status='pending'")
+            .get().n,
+          resolved: db
+            .prepare("SELECT COUNT(*) AS n FROM reindex_queue WHERE status='resolved'")
+            .get().n,
+          exhausted: db
+            .prepare("SELECT COUNT(*) AS n FROM reindex_queue WHERE status='exhausted'")
+            .get().n,
+        };
+      } finally {
+        db.close();
+      }
+    } catch {}
     return send(
       res,
       200,
@@ -1041,6 +1068,8 @@ const server = http.createServer(async (req, res) => {
         feedVersion: FEED_SCHEMA_VERSION,
         ttlMs: feedCache.ttlMs,
         dataPolicy: DATA_POLICY,
+        coverage,
+        reindex,
         cache: feedCache.snapshot(),
         breakers: {
           upstream: upstreamBreaker.snapshot(),
@@ -1052,7 +1081,19 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/api/verify-link') {
     if (rateLimited(res, checkVerifyRate, req)) return;
-    const result = await verifyLink(url.searchParams.get('url') || '');
+    const rawUrl = url.searchParams.get('url') || '';
+    const result = await verifyLink(rawUrl);
+    try {
+      const db = openCatalogDb();
+      try {
+        recordLinkVerification(db, { url: rawUrl, result });
+        processReindexQueue(db, { limit: 20 });
+      } finally {
+        db.close();
+      }
+    } catch (err) {
+      console.warn('[UP] verify-link persistencia omitida:', err.message);
+    }
     return send(res, 200, JSON.stringify(result));
   }
 

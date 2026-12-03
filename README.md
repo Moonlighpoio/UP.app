@@ -239,7 +239,7 @@ UP.app/
 │   └── products/                # 9 ilustraciones SVG propias (una por categoría)
 ├── data/
 │   ├── catalog.sqlite           # FUENTE DE VERDAD (Fase 2): products/offers/match_queue/url_queue
-│   ├── catalog.json             # Export versionado, derivado de SQLite (schemaVersion 1.0.0)
+│   ├── catalog.json             # Export versionado, derivado de SQLite (schemaVersion 1.1.0)
 │   ├── demo.js                  # Artefacto derivado para Pages; no editar a mano
 │   ├── live-prices.example.json # Plantilla del contrato offers[] (Fase 9)
 │   └── live-prices.json         # (opcional, ignorado por git) activa el modo EN VIVO
@@ -1312,6 +1312,39 @@ La demo de GitHub Pages **no cambia**: sigue arrancando en modo local con `local
 - `test/auth.test.js` y `test/storage.test.js`: prioridad de sesiones y saneado de `authBackend` sin tokens ni cookies.
 - Verificación en navegador (CDP, móvil 390 px): **31/31** en activación opt-in, login/registro/logout reales, CSRF, perfil, auditoría paginada y vuelta a modo local; regresión P3 **32/32**. Lighthouse móvil: `#/` **99/96**, `#/admin` **100/97**, `#/admin/herramientas` **99/97** (Performance/Accesibilidad).
 - El service worker sube a `up-static-v7` para que quienes ya visitaron la demo reciban los módulos nuevos en lugar de una copia cacheada.
+
+## 28. FASE D1 · Datos y confianza (andamiaje)
+
+Andamiaje de la Fase 1 de roadmap sobre el prototipo. No inventa precios ni fichas reales: mide cobertura con honestidad y deja la infraestructura lista para conectores autorizados.
+
+### Esquema y artefactos
+
+- Migración `db/migrations/007_sku_mapping_reindex.sql`: crea `sku_mapping` (identidad durable por producto/cadena: SKU, GTIN/PLU, `canonical_url`, `fallback_url`, `status`, `confidence`, `checked_at`) y `reindex_queue` (404/410 pendientes, resueltos o agotados).
+- `lib/sku-mapping.js`: proyección `offer -> sku_mapping`, cobertura por cadena y `reindexReason()`. Nunca construye URLs por nombre; Coope queda `missing` hasta tener patrón o ficha verificada.
+- `scripts/catalog-db.js`: `rebuildSkuMapping()`, `enqueueReindex()`, `processReindexQueue()`, `recordLinkVerification()` y cobertura en `meta.coverage`.
+- `schemaVersion` del catálogo: **1.1.0**. Los artefactos derivados se regeneran con `npm run build-catalog`.
+
+### Cobertura actual (demo)
+
+| Métrica | Valor | Objetivo roadmap |
+|---|---:|---:|
+| Ofertas con URL canónica y SKU válido | 16.7% (30/180, Jumbo) | ≥95% |
+| Ofertas enlazables por ficha canónica o búsqueda exacta SKU/GTIN/PLU | 83.3% (150/180) | ≥95% |
+| Ofertas sin patrón verificable | 16.7% (30/180, Coope) | 0% |
+
+`npm run validate-catalog` falla si la cobertura enlazable cae bajo el mínimo actual medido (83.3%) para evitar regresiones; también avisa mientras la canónica esté bajo 95%.
+
+### Reindexación automática ante 404
+
+- `GET /api/verify-link` persiste el resultado en `url_queue` y, ante 404/410 no pausado, encola `reindex_queue` y ejecuta `processReindexQueue()` de forma acotada.
+- `scripts/verify-links.js` hace lo mismo en modo escritura.
+- `npm run reindex -- --dry-run` consume la cola: una ficha canónica rota se degrada a fallback exacto por SKU/GTIN/PLU; si no hay fallback, se marca `exhausted` y se deja en `match_queue` para revisión humana. Nunca se inventa una URL.
+
+### Conectores y TTL
+
+- Registro actual: `UP_RETAILER_API` (feed autorizado genérico), `data/live-prices.json` (archivo local) y Pricto (Jumbo/Santa Isabel/Unimarc, 48 h, requiere `PRICTO_API_KEY=sk_live_...`).
+- TTL de feed: `UP_FEED_TTL_MS` (15 min por defecto). TTL de catálogo por fuente: 15 min feeds en vivo, 48 h Pricto. El frontend sigue mostrando “referencial/pendiente” para ofertas sin verificación.
+- Para cumplir Fase 1 en producción faltan conectores autorizados para Lider, Tottus y Coope, o fichas canónicas verificadas; la cobertura se debe recalcular con `npm run validate-catalog`.
 
 ## 27. Cierre final del prototipo
 

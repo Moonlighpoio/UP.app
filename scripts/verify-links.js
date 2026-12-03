@@ -23,7 +23,15 @@ const {
   urlQueueStatus,
   backoffWithJitter,
 } = require('../lib/link-policy.js');
-const { applyMigrations, CHAIN_ORDER, openCatalogDb, validateDb } = require('./catalog-db');
+const { reindexReason } = require('../lib/sku-mapping.js');
+const {
+  applyMigrations,
+  CHAIN_ORDER,
+  enqueueReindex,
+  openCatalogDb,
+  resolveReindexForUrl,
+  validateDb,
+} = require('./catalog-db');
 
 const DEFAULT_CHAIN = 'jumbo';
 const args = process.argv.slice(2);
@@ -144,6 +152,22 @@ async function main() {
             result.checkedAt,
             row.id
           );
+          const reason = reindexReason(result);
+          if (reason) {
+            enqueueReindex(db, {
+              productId: row.product_id,
+              chainId: row.chain_id,
+              url: row.url,
+              reason,
+              error: result.error || null,
+            });
+          } else if (result.ok || result.notModified) {
+            resolveReindexForUrl(db, {
+              productId: row.product_id,
+              chainId: row.chain_id,
+              url: row.url,
+            });
+          }
         }
       }
     }

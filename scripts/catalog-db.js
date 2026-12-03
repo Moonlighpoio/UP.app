@@ -15,11 +15,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const sqlite = require('node:sqlite');
+const { MAPPING_STATUSES, coverageReport, mappingFromOffer } = require('../lib/sku-mapping.js');
 
 const Database = sqlite.Database || sqlite.DatabaseSync;
 
 const ROOT = path.resolve(__dirname, '..');
-const CATALOG_SCHEMA_VERSION = '1.0.0';
+const CATALOG_SCHEMA_VERSION = '1.1.0';
 const FEED_VERSION = '2026-11-24';
 const FRESHNESS_TTL_MS = 15 * 60 * 1000; // Alineado con UP_FEED_TTL_MS en lib/feed.js.
 const PRICTO_TTL_MS = 48 * 60 * 60 * 1000; // Pricto captura una vez al día (Fase 6).
@@ -187,6 +188,287 @@ function checkFreshness(db, { now = Date.now, ttlMs = FRESHNESS_TTL_MS } = {}) {
     }
   }
   return { errors, summary, ttlMs, sourceTtlMs: PRICE_SOURCE_TTL_MS };
+}
+
+/**
+ * Reconstruye sku_mapping desde offers. Es una proyección derivada, no una
+ * segunda fuente de precios: si una ficha canónica cambia, se refleja aquí.
+ * No abre transacción para poder ejecutarse dentro de la siembra o de sync.
+ */
+function rebuildSkuMapping(db, { now = Date.now } = {}) {
+  const stamp = new Date(now()).toISOString();
+  const offers = db.prepare('SELECT * FROM offers ORDER BY product_id, chain_id').all();
+  const insert = db.prepare(`
+    INSERT INTO sku_mapping (
+      product_id, chain_id, retailer_sku, gtin, plu, canonical_url, fallback_url,
+      status, source, confidence, checked_at, created_at, updated_at
+    ) VALUES (
+      @product_id, @chain_id, @retailer_sku, @gtin, @plu, @canonical_url, @fallback_url,
+      @status, @source, @confidence, @checked_at, @created_at, @updated_at
+    )
+  `);
+  const rows = offers.map((offer) => ({
+    ...mappingFromOffer(offer),
+    created_at: stamp,
+    updated_at: stamp,
+  }));
+  db.prepare('DELETE FROM sku_mapping').run();
+  for (const row of rows) insert.run(row);
+  return coverageReport(rows);
+}
+
+function readSkuMappingCoverage(db) {
+  return coverageReport(db.prepare('SELECT chain_id, status FROM sku_mapping').all());
+}
+
+/** Encola un 404/410 persistente; reabre la fila si el mismo enlace vuelve a fallar. */
+function enqueueReindex(db, { productId, chainId, url, reason, error = null, now = Date.now }) {
+  const stamp = new Date(now()).toISOString();
+  return db
+    .prepare(
+      `INSERT INTO reindex_queue (
+         product_id, chain_id, url, reason, status, attempts, last_error, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, ?)
+       ON CONFLICT (product_id, chain_id, url) DO UPDATE SET
+         status = 'pending',
+         reason = excluded.reason,
+         last_error = excluded.last_error,
+         updated_at = excluded.updated_at`
+    )
+    .run(productId, chainId, url, reason, error, stamp, stamp).changes;
+}
+
+/** Si un enlace vuelve a responder, se cierra la fila pendiente sin degradar nada. */
+function resolveReindexForUrl(db, { productId, chainId, url, now = Date.now }) {
+  return db
+    .prepare(
+      `UPDATE reindex_queue
+          SET status = 'resolved', updated_at = ?
+        WHERE product_id = ? AND chain_id = ? AND url = ? AND status = 'pending'`
+    )
+    .run(new Date(now()).toISOString(), productId, chainId, url).changes;
+}
+
+/**
+ * Persiste el resultado de /api/verify-link en url_queue y, si corresponde,
+ * en reindex_queue. No modifica ofertas ni precios. Es best-effort: el servidor
+ * puede ejecutarlo sin tumbarse si la BD no está disponible.
+ */
+function recordLinkVerification(db, { url, result, now = Date.now }) {
+  const stamp = new Date(now()).toISOString();
+  const rows = db
+    .prepare('SELECT id, product_id, chain_id, etag, last_modified FROM url_queue WHERE url = ?')
+    .all(url);
+  if (!rows.length) return { updated: 0, reindexed: 0 };
+  const status = result?.ok
+    ? 'verified'
+    : result?.paused
+      ? 'paused'
+      : result?.notModified
+        ? 'verified'
+        : Number(result?.status) >= 400
+          ? 'broken'
+          : 'unavailable';
+  const update = db.prepare(
+    `UPDATE url_queue
+        SET status = ?, http_status = ?, checked_at = ?, last_error = ?,
+            etag = ?, last_modified = ?, final_url = ?, robots_status = ?, robots_checked_at = ?,
+            updated_at = ?
+      WHERE id = ?`
+  );
+  let reindexed = 0;
+  db.exec('BEGIN');
+  try {
+    for (const row of rows) {
+      update.run(
+        status,
+        result?.status || null,
+        stamp,
+        result?.ok ? null : result?.error || null,
+        result?.etag || row.etag,
+        result?.lastModified || row.last_modified,
+        result?.finalUrl || null,
+        result?.robotsStatus || null,
+        result?.robotsCheckedAt || null,
+        stamp,
+        row.id
+      );
+      const reason = require('../lib/sku-mapping.js').reindexReason(result);
+      if (reason) {
+        enqueueReindex(db, {
+          productId: row.product_id,
+          chainId: row.chain_id,
+          url,
+          reason,
+          error: result?.error || null,
+          now,
+        });
+        reindexed += 1;
+      } else if (result?.ok || result?.notModified) {
+        resolveReindexForUrl(db, { productId: row.product_id, chainId: row.chain_id, url, now });
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return { updated: rows.length, reindexed };
+}
+
+/**
+ * Consume reindex_queue:
+ * - Si el mapeo era canónico, lo degrada a exacto/missing, limpia la ficha
+ *   canónica de offers y reemplaza la URL en cola por el fallback exacto.
+ * - Si ya era fallback, no inventa nada: encola match_queue y lo marca exhausted.
+ * Un dry-run devuelve las decisiones sin escribir.
+ */
+function processReindexQueue(db, { now = Date.now, dryRun = false, limit = 100 } = {}) {
+  const stamp = new Date(now()).toISOString();
+  const rows = db
+    .prepare(
+      `SELECT r.id AS reindex_id, r.product_id, r.chain_id, r.url, r.reason,
+              m.id AS mapping_id, m.status AS mapping_status, m.fallback_url,
+              m.retailer_sku, m.gtin, m.plu, o.id AS offer_id
+         FROM reindex_queue r
+         LEFT JOIN sku_mapping m
+           ON m.product_id = r.product_id AND m.chain_id = r.chain_id
+         LEFT JOIN offers o
+           ON o.product_id = r.product_id AND o.chain_id = r.chain_id
+        WHERE r.status = 'pending'
+        ORDER BY r.created_at, r.id
+        LIMIT ?`
+    )
+    .all(limit);
+
+  const actions = [];
+  const summary = { pending: rows.length, resolved: 0, exhausted: 0, demoted: 0, matchQueued: 0 };
+  if (dryRun) {
+    for (const row of rows) {
+      const demote = row.mapping_status === 'canonical';
+      actions.push({
+        productId: row.product_id,
+        chainId: row.chain_id,
+        reason: row.reason,
+        action: demote ? 'demote-canonical' : 'enqueue-match',
+        fallbackUrl: demote ? row.fallback_url : null,
+      });
+      if (demote) summary.demoted += 1;
+      summary.matchQueued += 1;
+    }
+    return { ...summary, dryRun: true, actions };
+  }
+
+  const updateMapping = db.prepare(
+    `UPDATE sku_mapping
+        SET canonical_url = NULL, fallback_url = ?, status = ?, source = ?,
+            confidence = ?, checked_at = ?, updated_at = ?
+      WHERE id = ?`
+  );
+  const updateOffer = db.prepare(
+    'UPDATE offers SET canonical_url = NULL, exact = 0, updated_at = ? WHERE id = ?'
+  );
+  const updateQueueUrl = db.prepare(
+    `UPDATE url_queue
+        SET url = ?, status = 'pending', http_status = NULL, checked_at = NULL,
+            last_error = NULL, etag = NULL, last_modified = NULL, final_url = NULL,
+            robots_status = NULL, robots_checked_at = NULL, updated_at = ?
+      WHERE product_id = ? AND chain_id = ?`
+  );
+  const insertQueueUrl = db.prepare(
+    `INSERT INTO url_queue (
+       product_id, chain_id, url, status, http_status, checked_at, last_error, created_at, updated_at
+     ) VALUES (?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?)`
+  );
+  const deleteQueueUrl = db.prepare('DELETE FROM url_queue WHERE product_id = ? AND chain_id = ?');
+  const insertMatch = db.prepare(
+    `INSERT INTO match_queue (
+       product_id, chain_id, gtin, sku, plu, candidate_url, status, reason, created_at, updated_at
+     ) SELECT ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM match_queue WHERE product_id = ? AND chain_id = ?
+      )`
+  );
+  const markQueue = db.prepare(
+    `UPDATE reindex_queue
+        SET status = ?, attempts = attempts + 1, last_error = ?, updated_at = ?
+      WHERE id = ?`
+  );
+
+  db.exec('BEGIN');
+  try {
+    for (const row of rows) {
+      if (!row.mapping_id || !row.offer_id) {
+        markQueue.run('exhausted', 'Sin mapeo u oferta para reindexar', stamp, row.reindex_id);
+        summary.exhausted += 1;
+        continue;
+      }
+      const demote = row.mapping_status === 'canonical';
+      const fallback = demote ? row.fallback_url : null;
+      const newStatus = demote ? (fallback ? 'exact' : 'missing') : row.mapping_status;
+
+      if (demote) {
+        updateMapping.run(
+          fallback,
+          newStatus,
+          'reindex:' + row.reason,
+          fallback ? 0.5 : 0,
+          stamp,
+          stamp,
+          row.mapping_id
+        );
+        updateOffer.run(stamp, row.offer_id);
+        summary.demoted += 1;
+        if (fallback) {
+          const changed = updateQueueUrl.run(stamp, row.product_id, row.chain_id).changes;
+          if (!changed) {
+            insertQueueUrl.run(row.product_id, row.chain_id, fallback, stamp, stamp);
+          }
+        } else {
+          deleteQueueUrl.run(row.product_id, row.chain_id);
+        }
+      }
+
+      insertMatch.run(
+        row.product_id,
+        row.chain_id,
+        row.gtin,
+        row.retailer_sku,
+        row.plu,
+        row.url,
+        demote
+          ? `Ficha canónica ${row.reason}; se degradó a búsqueda exacta y requiere revisión`
+          : `Fallback ${row.reason}; requiere nueva ficha o conector autorizado`,
+        stamp,
+        stamp,
+        row.product_id,
+        row.chain_id
+      );
+      summary.matchQueued += 1;
+
+      const status = demote ? 'resolved' : 'exhausted';
+      markQueue.run(
+        status,
+        demote ? null : 'Fallback agotado; se requiere revisión humana',
+        stamp,
+        row.reindex_id
+      );
+      if (demote) summary.resolved += 1;
+      else summary.exhausted += 1;
+      actions.push({
+        productId: row.product_id,
+        chainId: row.chain_id,
+        reason: row.reason,
+        action: demote ? 'demote-canonical' : 'enqueue-match',
+        fallbackUrl: fallback,
+      });
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return { ...summary, dryRun: false, actions };
 }
 
 function migrationFiles() {
@@ -445,6 +727,7 @@ function seedCatalog(db, legacy = loadLegacy()) {
         }
       }
     });
+    rebuildSkuMapping(db, { now: () => Date.parse(stamp) || Date.now() });
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -492,6 +775,10 @@ function readCatalog(db) {
   const stores = parseJson(meta.stores, 'meta.stores');
   const productRows = db.prepare('SELECT * FROM products ORDER BY sort_index').all();
   const offerRows = db.prepare('SELECT * FROM offers').all();
+  const mappingRows = db
+    .prepare('SELECT chain_id, status FROM sku_mapping ORDER BY chain_id, product_id')
+    .all();
+  const coverage = coverageReport(mappingRows);
   const byProduct = new Map();
   for (const offer of offerRows) {
     if (!byProduct.has(offer.product_id)) byProduct.set(offer.product_id, []);
@@ -540,6 +827,8 @@ function readCatalog(db) {
   const counts = {
     products: productRows.length,
     offers: offerRows.length,
+    skuMapping: mappingRows.length,
+    reindexQueue: db.prepare('SELECT COUNT(*) AS n FROM reindex_queue').get().n,
     matchQueue: db.prepare('SELECT COUNT(*) AS n FROM match_queue').get().n,
     urlQueue: db.prepare('SELECT COUNT(*) AS n FROM url_queue').get().n,
     chains: Object.keys(chains).length,
@@ -562,6 +851,7 @@ function readCatalog(db) {
         sourceTtlMs: PRICE_SOURCE_TTL_MS,
         policy: FRESHNESS_POLICY,
       },
+      coverage,
       counts,
     },
     chains,
@@ -690,6 +980,17 @@ function validateCatalogObject(catalog, { now = Date.now, ttlMs = FRESHNESS_TTL_
     errors.push(`schemaVersion esperado ${CATALOG_SCHEMA_VERSION}, got ${catalog.schemaVersion}`);
   }
   if (!catalog.meta || !catalog.meta.counts) errors.push('meta.counts ausente');
+  if (catalog.meta?.counts && catalog.meta.counts.skuMapping !== catalog.meta.counts.offers) {
+    errors.push('meta.counts.skuMapping debe coincidir con offers');
+  }
+  if (
+    !catalog.meta?.coverage ||
+    catalog.meta.coverage.total !== catalog.meta.counts?.offers ||
+    typeof catalog.meta.coverage.canonicalRate !== 'number' ||
+    typeof catalog.meta.coverage.linkableRate !== 'number'
+  ) {
+    errors.push('meta.coverage ausente o inconsistente');
+  }
   if (
     !catalog.meta?.freshness ||
     catalog.meta.freshness.ttlMs !== FRESHNESS_TTL_MS ||
@@ -799,7 +1100,15 @@ function validateDb(db, { now = Date.now, ttlMs = FRESHNESS_TTL_MS } = {}) {
     .all();
   const tables = new Set(objects.filter((row) => row.type === 'table').map((row) => row.name));
   const indexes = new Set(objects.filter((row) => row.type === 'index').map((row) => row.name));
-  for (const table of ['products', 'offers', 'match_queue', 'url_queue', 'meta']) {
+  for (const table of [
+    'products',
+    'offers',
+    'match_queue',
+    'url_queue',
+    'sku_mapping',
+    'reindex_queue',
+    'meta',
+  ]) {
     if (!tables.has(table)) errors.push(`falta tabla ${table}`);
   }
   for (const index of [
@@ -808,6 +1117,10 @@ function validateDb(db, { now = Date.now, ttlMs = FRESHNESS_TTL_MS } = {}) {
     'idx_offers_chain_sku',
     'idx_offers_product_url',
     'idx_url_queue_product_url',
+    'idx_sku_mapping_chain_status',
+    'idx_sku_mapping_gtin',
+    'idx_sku_mapping_sku',
+    'idx_reindex_queue_status',
   ]) {
     if (!indexes.has(index)) errors.push(`falta índice ${index}`);
   }
@@ -844,6 +1157,9 @@ function validateDb(db, { now = Date.now, ttlMs = FRESHNESS_TTL_MS } = {}) {
   const { errors: freshnessErrors } = checkFreshness(db, { now, ttlMs });
   errors.push(...freshnessErrors.map((error) => `freshness: ${error}`));
 
+  if (!tables.has('sku_mapping') || !tables.has('reindex_queue')) {
+    return { errors, catalog: null };
+  }
   const productsById = new Map(
     db
       .prepare('SELECT id, gtin, identifier_kind, identifier_value FROM products')
@@ -851,6 +1167,12 @@ function validateDb(db, { now = Date.now, ttlMs = FRESHNESS_TTL_MS } = {}) {
       .map((row) => [row.id, row])
   );
   const offersByKey = new Map(rows.map((row) => [`${row.product_id}/${row.chain_id}`, row]));
+  const mappingByKey = new Map();
+  for (const row of db.prepare('SELECT * FROM sku_mapping').all()) {
+    const key = `${row.product_id}/${row.chain_id}`;
+    if (mappingByKey.has(key)) errors.push(`sku_mapping duplicado: ${key}`);
+    else mappingByKey.set(key, row);
+  }
   const matchByKey = new Map();
   for (const row of db.prepare('SELECT * FROM match_queue').all()) {
     const key = `${row.product_id}/${row.chain_id}`;
@@ -873,7 +1195,8 @@ function validateDb(db, { now = Date.now, ttlMs = FRESHNESS_TTL_MS } = {}) {
     const product = productsById.get(row.product_id);
     if (!product) continue;
     const key = `${row.product_id}/${row.chain_id}`;
-    const needsMatch = row.chain_id !== 'jumbo' || product.identifier_kind === 'plu';
+    const needsMatch =
+      mappingByKey.get(key)?.status !== 'canonical' || product.identifier_kind === 'plu';
     if (needsMatch && !matchByKey.has(key)) {
       errors.push(`match_queue ausente: ${key}`);
     } else if (!needsMatch && matchByKey.has(key)) {
@@ -890,21 +1213,58 @@ function validateDb(db, { now = Date.now, ttlMs = FRESHNESS_TTL_MS } = {}) {
     }
     if (urlByKey.has(key)) errors.push(`url_queue duplicado: ${key}`);
     urlByKey.set(key, row);
-    const prefix = SEARCH_BY_CHAIN[row.chain_id];
     const expected =
-      row.chain_id === 'jumbo'
-        ? offer.canonical_url
-        : prefix
-          ? prefix + encodeURIComponent(offer.identifier_value)
-          : null;
+      mappingByKey.get(key)?.canonical_url || mappingByKey.get(key)?.fallback_url || null;
     if (!expected) errors.push(`url_queue sin patrón verificado: ${key}`);
     else if (row.url !== expected) errors.push(`url_queue no derivado del identificador: ${key}`);
   }
   for (const row of rows) {
     const key = `${row.product_id}/${row.chain_id}`;
-    const expectedUrl = row.chain_id === 'jumbo' || Boolean(SEARCH_BY_CHAIN[row.chain_id]);
+    const mapping = mappingByKey.get(key);
+    const expectedUrl = Boolean(mapping?.canonical_url || mapping?.fallback_url);
     if (expectedUrl && !urlByKey.has(key)) errors.push(`url_queue ausente: ${key}`);
     if (!expectedUrl && urlByKey.has(key)) errors.push(`url_queue sobrante: ${key}`);
+  }
+
+  for (const row of mappingByKey.values()) {
+    const key = `${row.product_id}/${row.chain_id}`;
+    const offer = offersByKey.get(key);
+    if (!offer) {
+      errors.push(`sku_mapping huérfano (sin oferta): ${key}`);
+      continue;
+    }
+    if (!MAPPING_STATUSES.includes(row.status)) {
+      errors.push(`sku_mapping status inválido: ${key}`);
+    }
+    if (row.status === 'canonical' && !row.canonical_url) {
+      errors.push(`sku_mapping canonical sin URL: ${key}`);
+    }
+    if (row.status === 'exact' && !row.fallback_url) {
+      errors.push(`sku_mapping exact sin fallback: ${key}`);
+    }
+    if (row.status === 'missing' && (row.canonical_url || row.fallback_url)) {
+      errors.push(`sku_mapping missing con URL: ${key}`);
+    }
+    const expected = mappingFromOffer(offer);
+    if (
+      row.status !== expected.status ||
+      row.canonical_url !== expected.canonical_url ||
+      row.fallback_url !== expected.fallback_url
+    ) {
+      errors.push(`sku_mapping no coincide con offers: ${key}`);
+    }
+  }
+  for (const row of rows) {
+    const key = `${row.product_id}/${row.chain_id}`;
+    if (!mappingByKey.has(key)) errors.push(`sku_mapping ausente: ${key}`);
+  }
+
+  for (const row of db.prepare('SELECT * FROM reindex_queue').all()) {
+    const key = `${row.product_id}/${row.chain_id}`;
+    if (!offersByKey.has(key)) errors.push(`reindex_queue huérfano: ${key}`);
+    if (!['pending', 'resolved', 'exhausted'].includes(row.status)) {
+      errors.push(`reindex_queue status inválido: ${key}`);
+    }
   }
 
   let catalog = null;
@@ -964,6 +1324,12 @@ module.exports = {
   ttlForSource,
   applyFreshness,
   checkFreshness,
+  rebuildSkuMapping,
+  readSkuMappingCoverage,
+  enqueueReindex,
+  resolveReindexForUrl,
+  recordLinkVerification,
+  processReindexQueue,
   applyMigrations,
   buildCatalogDb,
   createCatalogDb,

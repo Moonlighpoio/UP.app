@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
   "feedVersion": "2026-11-24",
   "meta": {
     "mode": "demo",
@@ -17,9 +17,73 @@
       },
       "policy": "Toda oferta verified necesita sourceUrl+capturedAt (identificador) y priceSourceUrl+priceCapturedAt (precio), además de priceSource y priceAttribution. TTL por fuente: 15 min para feeds en vivo y 48 h para Pricto (captura diaria); pasado ese TTL pasa a stale. pending nunca muestra precio verificado ni entra en \"mejor precio\"."
     },
+    "coverage": {
+      "target": 0.95,
+      "total": 180,
+      "canonical": 30,
+      "exact": 120,
+      "missing": 30,
+      "linkable": 150,
+      "canonicalRate": 0.1667,
+      "linkableRate": 0.8333,
+      "meetsCanonical": false,
+      "meetsLinkable": false,
+      "byChain": {
+        "lider": {
+          "total": 30,
+          "canonical": 0,
+          "exact": 30,
+          "missing": 0,
+          "canonicalRate": 0,
+          "linkableRate": 1
+        },
+        "jumbo": {
+          "total": 30,
+          "canonical": 30,
+          "exact": 0,
+          "missing": 0,
+          "canonicalRate": 1,
+          "linkableRate": 1
+        },
+        "tottus": {
+          "total": 30,
+          "canonical": 0,
+          "exact": 30,
+          "missing": 0,
+          "canonicalRate": 0,
+          "linkableRate": 1
+        },
+        "unimarc": {
+          "total": 30,
+          "canonical": 0,
+          "exact": 30,
+          "missing": 0,
+          "canonicalRate": 0,
+          "linkableRate": 1
+        },
+        "santaisabel": {
+          "total": 30,
+          "canonical": 0,
+          "exact": 30,
+          "missing": 0,
+          "canonicalRate": 0,
+          "linkableRate": 1
+        },
+        "coope": {
+          "total": 30,
+          "canonical": 0,
+          "exact": 0,
+          "missing": 30,
+          "canonicalRate": 0,
+          "linkableRate": 0
+        }
+      }
+    },
     "counts": {
       "products": 30,
       "offers": 180,
+      "skuMapping": 180,
+      "reindexQueue": 0,
       "matchQueue": 153,
       "urlQueue": 150,
       "chains": 6,

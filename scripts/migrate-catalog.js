@@ -5,11 +5,23 @@
  * valida, regenera los artefactos derivados.
  * Uso: npm run migrate-catalog
  */
-const { applyMigrations, exportArtifacts, openCatalogDb, validateDb } = require('./catalog-db');
+const {
+  applyMigrations,
+  exportArtifacts,
+  openCatalogDb,
+  rebuildSkuMapping,
+  validateDb,
+} = require('./catalog-db');
 
 const db = openCatalogDb();
 try {
   const applied = applyMigrations(db);
+  const hasMapping = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sku_mapping'")
+    .get();
+  const mappingCount = hasMapping ? db.prepare('SELECT COUNT(*) AS n FROM sku_mapping').get().n : 0;
+  const offerCount = db.prepare('SELECT COUNT(*) AS n FROM offers').get().n;
+  if (mappingCount !== offerCount) rebuildSkuMapping(db);
   const { errors, catalog } = validateDb(db);
   if (errors.length) throw new Error(errors.join('; '));
   const written = exportArtifacts(catalog);

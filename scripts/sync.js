@@ -12,7 +12,13 @@
  * artefactos. Sólo se marcan `verified` las ofertas que pasan todas las
  * validaciones del adapter; el resto queda `pending` y se reporta.
  */
-const { applyMigrations, exportArtifacts, openCatalogDb, validateDb } = require('./catalog-db');
+const {
+  applyMigrations,
+  exportArtifacts,
+  openCatalogDb,
+  rebuildSkuMapping,
+  validateDb,
+} = require('./catalog-db');
 const { RETAILER_BY_CHAIN, createPrictoClient, isLiveKey } = require('../lib/pricto');
 
 const COVERED_CHAINS = Object.keys(RETAILER_BY_CHAIN);
@@ -196,6 +202,7 @@ async function runSync({
       });
       written += info.changes;
     }
+    rebuildSkuMapping(db, { now });
     const validation = validateDb(db, { now });
     if (validation.errors.length) throw new Error(validation.errors.join('; '));
     catalog = validation.catalog;

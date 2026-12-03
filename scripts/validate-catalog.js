@@ -34,6 +34,8 @@ if (catalog) {
   const expected = {
     products: 30,
     offers: 180,
+    skuMapping: 180,
+    reindexQueue: 0,
     matchQueue: 153,
     urlQueue: 150,
     chains: 6,
@@ -84,8 +86,32 @@ console.log('  artefacto : data/demo.js');
 if (catalog) {
   const c = catalog.meta.counts;
   console.log(
-    `  productos ${c.products} · ofertas ${c.offers} · match_queue ${c.matchQueue} · url_queue ${c.urlQueue}`
+    `  productos ${c.products} · ofertas ${c.offers} · sku_mapping ${c.skuMapping} · match_queue ${c.matchQueue} · url_queue ${c.urlQueue}`
   );
+  if (catalog.meta.coverage) {
+    const cov = catalog.meta.coverage;
+    const pct = (v) => (v * 100).toFixed(1) + '%';
+    console.log(
+      `  cobertura  : canónica ${pct(cov.canonicalRate)} · enlazable ${pct(cov.linkableRate)} · objetivo ${pct(cov.target)}`
+    );
+    console.log(
+      `               canonical ${cov.canonical} · exact ${cov.exact} · missing ${cov.missing}`
+    );
+    // Reporte honesto: el demo no alcanza 95% canónico todavía; se falla sólo si
+    // la cobertura enlazable cae bajo el umbral medido actual (83.3%), para evitar
+    // regresiones mientras se consiguen conectores/fichas reales.
+    const MIN_LINKABLE = 0.833;
+    if (cov.linkableRate + 1e-9 < MIN_LINKABLE) {
+      errors.push(
+        `cobertura enlazable ${(cov.linkableRate * 100).toFixed(1)}% < ${(MIN_LINKABLE * 100).toFixed(1)}%`
+      );
+    }
+    if (!cov.meetsCanonical) {
+      console.warn(
+        `[UP] Cobertura canónica bajo objetivo: ${(cov.canonicalRate * 100).toFixed(1)}% < ${(cov.target * 100).toFixed(1)}%. Requiere conectores/fichas verificadas.`
+      );
+    }
+  }
 }
 
 if (errors.length) {

@@ -59,11 +59,15 @@ test('migraciones crean tablas, índices, triggers y registran 001 a 006', () =>
       'offers',
       'match_queue',
       'url_queue',
+      'sku_mapping',
+      'reindex_queue',
       'idx_products_gtin',
       'idx_offers_gtin',
       'idx_offers_chain_sku',
       'idx_offers_product_url',
       'idx_url_queue_product_url',
+      'idx_sku_mapping_chain_status',
+      'idx_reindex_queue_status',
       'offers_verified_provenance_insert',
       'offers_verified_provenance_update',
       'offers_verified_attribution_insert',
@@ -71,7 +75,7 @@ test('migraciones crean tablas, índices, triggers y registran 001 a 006', () =>
     ]) {
       assert.ok(objects.includes(name), name);
     }
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get().n, 6);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get().n, 7);
     const offerColumns = db
       .prepare('PRAGMA table_info(offers)')
       .all()
@@ -101,6 +105,8 @@ test('siembra 30 productos, 180 ofertas pendientes y 150 enlaces derivados del i
   try {
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM products').get().n, 30);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM offers').get().n, 180);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sku_mapping').get().n, 180);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM reindex_queue').get().n, 0);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM match_queue').get().n, 153);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM url_queue').get().n, 150);
     const byChain = Object.fromEntries(
@@ -191,6 +197,8 @@ test('export es versionado, estable y coincide con el artefacto generado', () =>
     const a = readCatalog(first);
     const b = readCatalog(second);
     assert.equal(a.schemaVersion, CATALOG_SCHEMA_VERSION);
+    assert.equal(a.meta.coverage.total, 180);
+    assert.equal(a.meta.coverage.canonical, 30);
     assert.deepEqual(validateCatalogObject(a), []);
     assert.equal(JSON.stringify(a), JSON.stringify(b));
     assert.equal(a.products.length, 30);
